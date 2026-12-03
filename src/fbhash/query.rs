@@ -13,7 +13,7 @@ use std::cmp::Ordering;
 use std::fs::File;
 use std::io::BufRead;
 use std::io::BufReader;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::fbhash::similarities::*;
 use crate::fbhash::utils::*;
@@ -67,12 +67,19 @@ fn verify_consistency(_document_collection: &DocumentCollection, _documents: &[D
     all_collection_in_documents && all_documents_in_collection
 }
 
+/// Open `path`, putting the path in the error message: `File::open`'s error omits it.
+fn open_naming_path(path: &Path) -> std::io::Result<File> {
+    File::open(path).map_err(|error| {
+        std::io::Error::new(error.kind(), format!("{}: {}", path.display(), error))
+    })
+}
+
 pub fn open_state_and_database(
-    state_path: &PathBuf,
-    database_path: &PathBuf,
+    state_path: &Path,
+    database_path: &Path,
     config: &Configuration,
 ) -> Result<(DocumentCollection, Vec<Document>), std::io::Error> {
-    let state_file = File::open(state_path)?;
+    let state_file = open_naming_path(state_path)?;
     let progress_bar = create_progress_bar(state_file.metadata()?.len(), config);
     progress_bar.println(format!("Reading state from path: {}", state_path.display()));
     let document_collection: DocumentCollection = match config.output_format {
@@ -99,7 +106,7 @@ pub fn open_state_and_database(
         database_path.display()
     ));
     progress_bar.finish_and_clear();
-    let inner_file = File::open(database_path)?;
+    let inner_file = open_naming_path(database_path)?;
     let expected_length = inner_file.metadata()?.len();
     let mut file = BufReader::new(inner_file);
     let documents: Vec<Document> = match config.output_format {
@@ -123,8 +130,8 @@ pub fn open_state_and_database(
 }
 
 pub fn query_for_results(
-    state_path: &PathBuf,
-    database_path: &PathBuf,
+    state_path: &Path,
+    database_path: &Path,
     files: &[&PathBuf],
     number_of_results: usize,
     config: &Configuration,

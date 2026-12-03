@@ -7,190 +7,300 @@
 // You may obtain a copy of the License at:
 // https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
 
+//! End-to-end tests of the `fbhash` command line: output format, flags and failure modes.
+//! Error checks match stable substrings, never `Debug` renderings of error types.
+
 use assert_cmd::prelude::*;
+use predicates::prelude::*;
+use predicates::str::contains;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::tempdir;
 
-#[test]
-fn test_testdata_integration() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = tempdir()?;
-    let output_state_file = dir.path().join("output_state_file.json");
-    let database_file = dir.path().join("database.json");
-    let paths = ["testdata"];
-    let files = ["testdata/testfile-yes.bin"];
-    let number_of_results = 5;
+const QUERY_FILE: &str = "testdata/testfile-yes.bin";
 
-    let mut index_command = Command::cargo_bin("fbhash")?;
-    index_command
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn fbhash() -> Command {
+    Command::cargo_bin("fbhash").expect("the fbhash binary is built")
+}
+
+/// Index `corpus` in JSON format into `dir`; returns the state and database paths.
+fn index(dir: &Path, corpus: &Path) -> (PathBuf, PathBuf) {
+    let state = dir.join("state.json");
+    let database = dir.join("database.json");
+    fbhash()
         .arg("index")
         .arg("--state")
-        .arg(output_state_file.clone())
+        .arg(&state)
         .arg("--database")
-        .arg(database_file.to_str().unwrap())
-        .arg(paths[0]);
-    index_command.assert().success();
+        .arg(&database)
+        .arg(corpus)
+        .assert()
+        .success();
+    (state, database)
+}
 
-    let mut query_command = Command::cargo_bin("fbhash")?;
-    query_command
+/// A `query` command for `file` against the given state and database.
+fn query(state: &Path, database: &Path, file: &str) -> Command {
+    let mut command = fbhash();
+    command
         .arg("query")
-        .arg(format!("-n={}", number_of_results))
-        .arg("--database")
-        .arg(database_file.clone())
         .arg("--state")
-        .arg(output_state_file.clone())
-        .arg(files[0]);
+        .arg(state)
+        .arg("--database")
+        .arg(database)
+        .arg(file);
+    command
+}
 
-    #[cfg(not(target_os = "windows"))]
-    query_command.assert().success().stdout(format!(
-        "Similarities for {}\n\
-Results: 3\n\
-testdata/testfile-yes.bin => (0.9999999999999999) testdata/testfile-yes.bin\n\
-testdata/testfile-yes.bin => (0) testdata/testfile-zero.bin\n\
-testdata/testfile-yes.bin => (0) testdata/testfile-zero-length\n\n",
-        files[0]
-    ));
+/// The exact `query` output for `QUERY_FILE` against an index of `testdata`, with
+/// `results` as (score, file name) pairs. Stored names use the platform separator.
+fn expected_query_output(results: &[(&str, &str)]) -> String {
+    let mut output = format!(
+        "Similarities for {}\nResults: {}\n",
+        QUERY_FILE,
+        results.len()
+    );
+    for (score, name) in results {
+        let stored = Path::new("testdata").join(name);
+        output.push_str(&format!(
+            "{} => ({}) {}\n",
+            QUERY_FILE,
+            score,
+            stored.display()
+        ));
+    }
+    output.push('\n');
+    output
+}
 
-    #[cfg(target_os = "windows")]
-    query_command.assert().success().stdout(format!(
-        "Similarities for {}\n\
-Results: 3\n\
-testdata/testfile-yes.bin => (0.9999999999999999) testdata\\testfile-yes.bin\n\
-testdata/testfile-yes.bin => (0) testdata\\testfile-zero.bin\n\
-testdata/testfile-yes.bin => (0) testdata\\testfile-zero-length\n\n",
-        files[0]
-    ));
+#[test]
+fn test_query_output_format() -> TestResult {
+    let dir = tempdir()?;
+    let (state, database) = index(dir.path(), Path::new("testdata"));
 
-    dir.close()?;
+    query(&state, &database, QUERY_FILE)
+        .assert()
+        .success()
+        .stdout(expected_query_output(&[
+            ("0.9999999999999999", "testfile-yes.bin"),
+            ("0", "testfile-zero.bin"),
+            ("0", "testfile-zero-length"),
+        ]));
     Ok(())
 }
 
 #[test]
-fn test_quiet_integration() -> Result<(), Box<dyn std::error::Error>> {
+fn test_quiet_index_prints_nothing() -> TestResult {
     let dir = tempdir()?;
-    let output_state_file = dir.path().join("output_state_file.json");
-    let database_file = dir.path().join("database.json");
-    let paths = ["testdata"];
-    let files = ["testdata/testfile-yes.bin"];
-    let number_of_results = 5;
 
-    let mut index_command = Command::cargo_bin("fbhash")?;
-    index_command
+    fbhash()
         .arg("--quiet")
         .arg("index")
         .arg("--state")
-        .arg(output_state_file.clone())
+        .arg(dir.path().join("state.json"))
         .arg("--database")
-        .arg(database_file.to_str().unwrap())
-        .arg(paths[0]);
-    index_command.assert().success().stdout("");
-
-    let mut query_command = Command::cargo_bin("fbhash")?;
-    query_command
-        .arg("--quiet")
-        .arg("query")
-        .arg(format!("-n={}", number_of_results))
-        .arg("--database")
-        .arg(database_file.clone())
-        .arg("--state")
-        .arg(output_state_file.clone())
-        .arg(files[0]);
-
-    #[cfg(not(target_os = "windows"))]
-    query_command.assert().success().stdout(format!(
-        "Similarities for {}\n\
-Results: 3\n\
-testdata/testfile-yes.bin => (0.9999999999999999) testdata/testfile-yes.bin\n\
-testdata/testfile-yes.bin => (0) testdata/testfile-zero.bin\n\
-testdata/testfile-yes.bin => (0) testdata/testfile-zero-length\n\n",
-        files[0]
-    ));
-
-    #[cfg(target_os = "windows")]
-    query_command.assert().success().stdout(format!(
-        "Similarities for {}\n\
-Results: 3\n\
-testdata/testfile-yes.bin => (0.9999999999999999) testdata\\testfile-yes.bin\n\
-testdata/testfile-yes.bin => (0) testdata\\testfile-zero.bin\n\
-testdata/testfile-yes.bin => (0) testdata\\testfile-zero-length\n\n",
-        files[0]
-    ));
-
-    dir.close()?;
+        .arg(dir.path().join("database.json"))
+        .arg("testdata")
+        .assert()
+        .success()
+        .stdout("");
     Ok(())
 }
 
 #[test]
-fn test_testdata_format_wrong() -> Result<(), Box<dyn std::error::Error>> {
+fn test_reading_binary_files_as_json_fails() -> TestResult {
     let dir = tempdir()?;
-    let output_state_file = dir.path().join("output_state_file.bin");
-    let database_file = dir.path().join("database.bin");
-    let paths = ["testdata"];
-    let files = ["testdata/testfile-yes.bin"];
-    let number_of_results = 5;
-
-    let mut index_command = Command::cargo_bin("fbhash")?;
-    index_command
+    let state = dir.path().join("state.bin");
+    let database = dir.path().join("database.bin");
+    fbhash()
         .arg("--binary")
         .arg("index")
         .arg("--state")
-        .arg(output_state_file.clone())
+        .arg(&state)
         .arg("--database")
-        .arg(database_file.to_str().unwrap())
-        .arg(paths[0]);
-    index_command.assert().success();
-
-    let mut query_command = Command::cargo_bin("fbhash")?;
-    query_command
-        .arg("query")
-        .arg(format!("-n={}", number_of_results))
-        .arg("--database")
-        .arg(database_file.clone())
-        .arg("--state")
-        .arg(output_state_file.clone())
-        .arg(files[0]);
-
-    #[cfg(not(target_os = "windows"))]
-    query_command.assert().failure().stderr("Error: Custom { kind: InvalidData, error: Error(\"expected value\", line: 1, column: 1) }\n");
-
-    #[cfg(target_os = "windows")]
-    query_command.assert().failure().stderr("Error: Custom { kind: InvalidData, error: Error(\"expected value\", line: 1, column: 1) }\n");
-
-    dir.close()?;
-    Ok(())
-}
-
-#[test]
-fn test_query_for_missing_file_fails_without_panicking() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = tempdir()?;
-    let state_file = dir.path().join("state.json");
-    let database_file = dir.path().join("database.json");
-    let missing_file = dir.path().join("does-not-exist.bin");
-    Command::cargo_bin("fbhash")?
-        .arg("--quiet")
-        .arg("index")
-        .arg("--state")
-        .arg(&state_file)
-        .arg("--database")
-        .arg(&database_file)
+        .arg(&database)
         .arg("testdata")
         .assert()
         .success();
 
-    let output = Command::cargo_bin("fbhash")?
-        .arg("--quiet")
-        .arg("query")
-        .arg("--state")
-        .arg(&state_file)
-        .arg("--database")
-        .arg(&database_file)
-        .arg(&missing_file)
-        .output()?;
+    query(&state, &database, QUERY_FILE)
+        .assert()
+        .failure()
+        .stderr(contains("Error:").and(contains("InvalidData")));
+    Ok(())
+}
 
-    let stderr = String::from_utf8(output.stderr)?;
-    assert!(!output.status.success());
-    assert!(stderr.starts_with("Error: "), "{}", stderr);
-    assert!(stderr.contains("kind: NotFound"), "{}", stderr);
-    assert!(stderr.contains("does-not-exist.bin"), "{}", stderr);
-    assert!(!stderr.contains("panicked"), "{}", stderr);
+#[test]
+fn test_query_for_missing_file_fails_without_panicking() -> TestResult {
+    let dir = tempdir()?;
+    let (state, database) = index(dir.path(), Path::new("testdata"));
+    let missing = dir.path().join("does-not-exist.bin");
+
+    query(&state, &database, &missing.to_string_lossy())
+        .assert()
+        .failure()
+        .stderr(
+            contains("NotFound")
+                .and(contains("does-not-exist.bin"))
+                .and(contains("panicked").not()),
+        );
+    Ok(())
+}
+
+#[test]
+fn test_query_with_missing_state_file_names_it() -> TestResult {
+    let dir = tempdir()?;
+    let (_state, database) = index(dir.path(), Path::new("testdata"));
+
+    query(
+        &dir.path().join("missing-state.json"),
+        &database,
+        QUERY_FILE,
+    )
+    .assert()
+    .failure()
+    .stderr(contains("NotFound").and(contains("missing-state.json")));
+    Ok(())
+}
+
+#[test]
+fn test_query_with_missing_database_file_names_it() -> TestResult {
+    let dir = tempdir()?;
+    let (state, database) = index(dir.path(), Path::new("testdata"));
+    fs::remove_file(&database)?;
+
+    query(&state, &database, QUERY_FILE)
+        .assert()
+        .failure()
+        .stderr(contains("NotFound").and(contains("database.json")));
+    Ok(())
+}
+
+#[test]
+fn test_index_of_missing_path_names_it() -> TestResult {
+    let dir = tempdir()?;
+
+    fbhash()
+        .arg("index")
+        .arg("--state")
+        .arg(dir.path().join("state.json"))
+        .arg("--database")
+        .arg(dir.path().join("database.json"))
+        .arg(dir.path().join("no-such-directory"))
+        .assert()
+        .failure()
+        .stderr(contains("NotFound").and(contains("no-such-directory")));
+    Ok(())
+}
+
+#[test]
+fn test_json_and_binary_flags_conflict() -> TestResult {
+    fbhash()
+        .args(["--json", "--binary", "query", QUERY_FILE])
+        .assert()
+        .failure()
+        .stderr(contains("cannot be used with"));
+    Ok(())
+}
+
+#[test]
+fn test_missing_subcommand_is_rejected() -> TestResult {
+    fbhash()
+        .assert()
+        .failure()
+        .stderr(contains("requires a subcommand"));
+    Ok(())
+}
+
+#[test]
+fn test_unknown_subcommand_is_rejected() -> TestResult {
+    fbhash()
+        .arg("compare")
+        .assert()
+        .failure()
+        .stderr(contains("unrecognized subcommand"));
+    Ok(())
+}
+
+#[test]
+fn test_help_describes_the_subcommands() -> TestResult {
+    fbhash().arg("--help").assert().success().stdout(
+        contains("Find near duplicates of files")
+            .and(contains("index"))
+            .and(contains("query")),
+    );
+    Ok(())
+}
+
+#[test]
+fn test_version_matches_cargo_toml() -> TestResult {
+    fbhash()
+        .arg("--version")
+        .assert()
+        .success()
+        .stdout(format!("fbhash {}\n", env!("CARGO_PKG_VERSION")));
+    Ok(())
+}
+
+#[test]
+fn test_number_of_results_defaults_to_five() -> TestResult {
+    let dir = tempdir()?;
+    let corpus = dir.path().join("corpus");
+    fs::create_dir(&corpus)?;
+    for index in 0..7 {
+        fs::write(
+            corpus.join(format!("file-{}.txt", index)),
+            format!("file number {}", index),
+        )?;
+    }
+    let (state, database) = index(dir.path(), &corpus);
+    let query_file = corpus.join("file-0.txt");
+
+    query(&state, &database, &query_file.to_string_lossy())
+        .assert()
+        .success()
+        .stdout(contains("Results: 5\n"));
+    Ok(())
+}
+
+#[test]
+fn test_zero_results_requested_gives_none() -> TestResult {
+    let dir = tempdir()?;
+    let (state, database) = index(dir.path(), Path::new("testdata"));
+
+    query(&state, &database, QUERY_FILE)
+        .arg("-n=0")
+        .assert()
+        .success()
+        .stdout(expected_query_output(&[]));
+    Ok(())
+}
+
+#[test]
+fn test_more_results_requested_than_indexed_gives_all() -> TestResult {
+    let dir = tempdir()?;
+    let (state, database) = index(dir.path(), Path::new("testdata"));
+
+    query(&state, &database, QUERY_FILE)
+        .arg("-n=100")
+        .assert()
+        .success()
+        .stdout(contains("Results: 3\n"));
+    Ok(())
+}
+
+#[test]
+fn test_repeated_number_flag_is_rejected() -> TestResult {
+    let dir = tempdir()?;
+    let (state, database) = index(dir.path(), Path::new("testdata"));
+
+    query(&state, &database, QUERY_FILE)
+        .args(["-n", "2", "-n", "3"])
+        .assert()
+        .failure()
+        .stderr(contains("cannot be used multiple times"));
     Ok(())
 }

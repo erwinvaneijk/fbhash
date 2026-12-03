@@ -281,6 +281,8 @@ no `.unwrap()`/`panic!` left in `src/fbhash/` outside `#[cfg(test)]`.
 
 ### T-10 · Behavioral test: near-duplicate detection on realistic text · P1 · M
 
+- [x] 2026-12-03
+
 **Why.** Every fixture today is pathological (zeros, `y\n` repetition, empty). No test
 ever verifies the *actual product claim*: that a document with a few edited bytes
 ranks #1 against its original, while an unrelated document ranks far below it. This

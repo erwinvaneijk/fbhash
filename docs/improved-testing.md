@@ -236,6 +236,8 @@ temporarily would only affect the integration tests.
 
 ### T-08 · Split the crate into lib + bin · P2 · M
 
+- [x] 2026-12-03
+
 **Why.** The crate is binary-only (`src/main.rs` declares `mod fbhash`). Consequences
 for testing: integration tests must spawn the process and parse stdout (slow,
 brittle); the algorithm modules can only be tested from inside `main`'s crate; the
@@ -252,6 +254,8 @@ the binary (except the retained end-to-end cases), and `fbhash` is importable as
 dependency.
 
 ### T-09 · Error paths: stop panicking in library code · P1 · M
+
+- [x] 2026-12-03
 
 **Why.** Several paths turn "bad input" into process panics, which is bad for a
 forensic tool and currently *untestable* as behavior:

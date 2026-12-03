@@ -16,6 +16,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fs::File;
 use std::io;
+use std::path::Path;
 
 pub fn file_to_chunks(file: File) -> Vec<u64> {
     let chunk_iterator = ChunkIterator::new(file);
@@ -74,7 +75,7 @@ impl std::hash::Hash for Document {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
 pub struct DocumentCollection {
     files: BTreeSet<String>,
     // Ordering is important, as it determines the order of the digests that
@@ -161,7 +162,7 @@ impl DocumentCollection {
         self.files.contains(name)
     }
 
-    pub fn compute_digest(&self, name: &str) -> io::Result<Vec<(u64, f64)>> {
+    pub fn compute_digest(&self, name: impl AsRef<Path>) -> io::Result<Vec<(u64, f64)>> {
         let file = File::open(name)?;
         let document: Vec<u64> = file_to_chunks(file);
         Ok(self.compute_document_digest(&document))
@@ -200,9 +201,10 @@ impl DocumentCollection {
         let hashed_doc = compute_document_frequencies(doc);
         let digest = hashed_doc
             .iter()
-            .map(|(chunk, count)| (chunk, self.compute_chunk_weight(**chunk, *count)))
-            .filter(|(_, v)| v.is_some())
-            .map(|(k, v)| (**k, v.unwrap()))
+            .filter_map(|(chunk, count)| {
+                self.compute_chunk_weight(**chunk, *count)
+                    .map(|weight| (**chunk, weight))
+            })
             .collect();
         digest
     }
@@ -230,7 +232,7 @@ impl Eq for DocumentScore {}
 
 impl Ord for DocumentScore {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.score.partial_cmp(&other.score).unwrap()
+        self.score.cmp(&other.score)
     }
 }
 
@@ -284,18 +286,11 @@ pub fn cosine_similarity(vec1: &[(u64, f64)], vec2: &[(u64, f64)]) -> f64 {
 
     let (norm_a, norm_b, norm_prod) = coll.values().fold(
         (0_f64, 0_f64, 0_f64),
-        |(norm_a, norm_b, norm_prod), (n1, n2)| {
-            if n1.is_some() && n2.is_some() {
-                (
-                    norm_a + n1.unwrap() * n1.unwrap(),
-                    norm_b + n2.unwrap() * n2.unwrap(),
-                    norm_prod + n1.unwrap() * n2.unwrap(),
-                )
-            } else if n1.is_some() {
-                (norm_a + n1.unwrap() * n1.unwrap(), norm_b, norm_prod)
-            } else {
-                (norm_a, norm_b + n2.unwrap() * n2.unwrap(), norm_prod)
-            }
+        |(norm_a, norm_b, norm_prod), weights| match *weights {
+            (Some(a), Some(b)) => (norm_a + a * a, norm_b + b * b, norm_prod + a * b),
+            (Some(a), None) => (norm_a + a * a, norm_b, norm_prod),
+            (None, Some(b)) => (norm_a, norm_b + b * b, norm_prod),
+            (None, None) => (norm_a, norm_b, norm_prod),
         },
     );
     // A vector without weight (empty or all zeros) has no direction: report no similarity
@@ -395,7 +390,7 @@ mod tests {
 
         assert!(document_collection.exists_file(&name.clone()));
         assert!(!document_collection.collection_digests.is_empty());
-        let doc_vector = document_collection.compute_digest(&name.clone())?;
+        let doc_vector = document_collection.compute_digest(&name)?;
         assert_eq!(doc_vector.len(), 2);
         Ok(())
     }

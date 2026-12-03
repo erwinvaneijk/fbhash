@@ -10,7 +10,6 @@
 use console::style;
 use hashbrown::HashMap;
 use std::cell::RefCell;
-use std::convert::TryInto;
 use std::fs::File;
 use std::io;
 use std::io::prelude::*;
@@ -20,27 +19,37 @@ use std::sync::mpsc::{Receiver, Sender};
 use indicatif::{ProgressBar, ProgressIterator};
 use rayon::prelude::*;
 use std::path::PathBuf;
-use std::sync::RwLock;
 use walkdir::WalkDir;
 
 use crate::fbhash::similarities::*;
 use crate::fbhash::utils::*;
 
-fn get_files_from_dir(start_path: &PathBuf) -> Vec<PathBuf> {
-    WalkDir::new(start_path)
+fn get_files_from_dir(start_path: &PathBuf) -> io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in WalkDir::new(start_path)
         .sort_by_file_name()
         .follow_links(false)
-        .into_iter()
-        .map(|e| e.ok().unwrap().path().to_owned())
-        .filter(|path_name| path_name.is_file())
-        .collect()
+    {
+        // walkdir's message names the path; io::Error::from(walkdir::Error) would drop it.
+        let entry = entry.map_err(|error| {
+            let kind = error
+                .io_error()
+                .map_or(io::ErrorKind::Other, |io_error| io_error.kind());
+            io::Error::new(kind, error.to_string())
+        })?;
+        if entry.path().is_file() {
+            files.push(entry.into_path());
+        }
+    }
+    Ok(files)
 }
 
 // Write the results to a binary file.
 fn write_database_state_binary(results: &[Document], results_file: &PathBuf) -> io::Result<()> {
     let mut output = File::create(results_file)?;
     let config: bincode::config::Configuration = bincode::config::standard();
-    bincode::serde::encode_into_std_write(results, &mut output, config).unwrap();
+    bincode::serde::encode_into_std_write(results, &mut output, config)
+        .map_err(io::Error::other)?;
     Ok(())
 }
 
@@ -52,26 +61,15 @@ fn write_database_state(
     match config.output_format {
         OutputFormat::Binary => write_database_state_binary(updated_results, results_file),
         OutputFormat::Json => {
-            let final_progress =
-                create_progress_bar(updated_results.len().try_into().unwrap(), config);
+            let final_progress = create_progress_bar(updated_results.len() as u64, config);
             let mut output = File::create(results_file)?;
-            let errors: Vec<io::Result<()>> = updated_results
+            updated_results
                 .iter()
                 .progress_with(final_progress)
-                .map(|doc| {
-                    output.write_all(serde_json::to_string(&doc).unwrap().as_bytes())?;
-                    output.write_all(b"\n")?;
-                    Ok(())
+                .try_for_each(|doc| {
+                    serde_json::to_writer(&mut output, doc)?;
+                    output.write_all(b"\n")
                 })
-                .filter(|e| e.is_err())
-                .collect();
-            if errors.is_empty() {
-                Ok(())
-            } else {
-                Err(io::Error::other(
-                    errors[0].as_ref().err().unwrap().to_string(),
-                ))
-            }
         }
     }
 }
@@ -80,9 +78,9 @@ fn index_directory(
     start_path: &PathBuf,
     document_collection: &RefCell<DocumentCollection>,
     config: &Configuration,
-) -> Vec<Document> {
-    let files: Vec<PathBuf> = get_files_from_dir(start_path);
-    let number_of_files: u64 = files.len().try_into().unwrap();
+) -> io::Result<Vec<Document>> {
+    let files: Vec<PathBuf> = get_files_from_dir(start_path)?;
+    let number_of_files = files.len() as u64;
 
     let pb = create_progress_bar(number_of_files, config);
     type HashSender = Sender<(HashMap<u64, usize>, String)>;
@@ -94,7 +92,8 @@ fn index_directory(
             match compute_document(&file_path.to_string_lossy()) {
                 Ok((document, file_frequencies)) => {
                     pb.inc(1);
-                    s.send((file_frequencies, document.file.clone())).unwrap();
+                    s.send((file_frequencies, document.file.clone()))
+                        .expect("the receiver lives until indexing is done");
                     Some(document)
                 }
                 Err(_) => None,
@@ -128,7 +127,7 @@ fn index_directory(
             dc.update_collection(&hash, &[name]);
         });
     pb.finish_and_clear();
-    results
+    Ok(results)
 }
 
 pub fn index_paths(
@@ -148,7 +147,7 @@ pub fn index_paths(
 
     let mut results: Vec<_> = Vec::new();
     for path in paths.iter() {
-        let mut intermediate_results = index_directory(path, &document_collection, config);
+        let mut intermediate_results = index_directory(path, &document_collection, config)?;
         results.append(&mut intermediate_results);
     }
 
@@ -162,12 +161,11 @@ pub fn index_paths(
     let mut state_output = File::create(output_state_file)?;
     let doc_ref: &DocumentCollection = &(document_collection.borrow());
     match config.output_format {
-        OutputFormat::Json => {
-            state_output.write_all(serde_json::to_string_pretty(doc_ref).unwrap().as_bytes())?
-        }
+        OutputFormat::Json => serde_json::to_writer_pretty(&mut state_output, doc_ref)?,
         OutputFormat::Binary => {
             let config: bincode::config::Configuration = bincode::config::standard();
-            bincode::serde::encode_into_std_write(doc_ref, &mut state_output, config).unwrap();
+            bincode::serde::encode_into_std_write(doc_ref, &mut state_output, config)
+                .map_err(io::Error::other)?;
         }
     }
 
@@ -175,13 +173,11 @@ pub fn index_paths(
         println!("{} Updating statistics...", style("[4/5]").bold().dim());
     }
 
-    let progress_bar: ProgressBar = create_progress_bar(results.len().try_into().unwrap(), config);
-    let reference_collection = document_collection.borrow().copy();
-    let document_collection_mutex = RwLock::new(reference_collection);
+    let progress_bar: ProgressBar = create_progress_bar(results.len() as u64, config);
+    let the_collection = document_collection.borrow().copy();
     let updated_results: Vec<Document> = results
         .into_par_iter()
         .map(|doc| {
-            let the_collection = document_collection_mutex.read().unwrap();
             progress_bar.inc(1);
             Document {
                 file: doc.file.to_string(),
@@ -196,7 +192,7 @@ pub fn index_paths(
         println!(
             "{} Output file database to {}",
             console::style("[5/5]").bold().dim(),
-            results_file.to_str().expect("Valid filename")
+            results_file.display()
         );
     }
 
@@ -219,7 +215,7 @@ mod tests {
         fs::create_dir(&nested)?;
         fs::write(nested.join("inner.bin"), b"inner")?;
 
-        let result = get_files_from_dir(&fixtures.dir().to_path_buf());
+        let result = get_files_from_dir(&fixtures.dir().to_path_buf())?;
 
         assert_eq!(
             result,

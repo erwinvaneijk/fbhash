@@ -78,6 +78,12 @@ impl ChunkContent {
     }
 }
 
+impl Default for ChunkContent {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Debug)]
 pub struct ChunkIterator {
     file: File,
@@ -112,12 +118,12 @@ impl Iterator for ChunkIterator {
                     None
                 }
             }
-            Some(_) => {
+            Some(last_chunk) => {
                 let mut b: Vec<u8> = vec![1];
                 match self.file.read(&mut b) {
                     Ok(0) => None,
                     Ok(..) => {
-                        let previous_digest = self.last_chunk.unwrap().digest;
+                        let previous_digest = last_chunk.digest;
                         let new_value = self.chunk_content.update(previous_digest, b[0]);
                         self.last_chunk = Some(new_value);
                         //let new_value = self.chunk_content.update(0, b[0]);

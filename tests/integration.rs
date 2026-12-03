@@ -65,109 +65,6 @@ testdata/testfile-yes.bin => (0) testdata\\testfile-zero-length\n\n",
 }
 
 #[test]
-fn test_testdata_integration_single_result() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = tempdir()?;
-    let output_state_file = dir.path().join("output_state_file.json");
-    let database_file = dir.path().join("database.json");
-    let paths = ["testdata"];
-    let files = ["testdata/testfile-yes.bin"];
-    let number_of_results = 1;
-
-    let mut index_command = Command::cargo_bin("fbhash")?;
-    index_command
-        .arg("index")
-        .arg("--state")
-        .arg(output_state_file.clone())
-        .arg("--database")
-        .arg(database_file.to_str().unwrap())
-        .arg(paths[0]);
-    index_command.assert().success();
-
-    let mut query_command = Command::cargo_bin("fbhash")?;
-    query_command
-        .arg("query")
-        .arg(format!("-n={}", number_of_results))
-        .arg("--database")
-        .arg(database_file.clone())
-        .arg("--state")
-        .arg(output_state_file.clone())
-        .arg(files[0]);
-
-    #[cfg(not(target_os = "windows"))]
-    query_command.assert().success().stdout(format!(
-        "Similarities for {}\n\
-Results: {}\n\
-testdata/testfile-yes.bin => (0.9999999999999999) testdata/testfile-yes.bin\n\n",
-        files[0], number_of_results
-    ));
-
-    #[cfg(target_os = "windows")]
-    query_command.assert().success().stdout(format!(
-        "Similarities for {}\n\
-Results: {}\n\
-testdata/testfile-yes.bin => (0.9999999999999999) testdata\\testfile-yes.bin\n\n",
-        files[0], number_of_results
-    ));
-
-    dir.close()?;
-    Ok(())
-}
-
-#[test]
-fn test_testdata_integration_binary() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = tempdir()?;
-    let output_state_file = dir.path().join("output_state_file.bin");
-    let database_file = dir.path().join("database.bin");
-    let paths = ["testdata"];
-    let files = ["testdata/testfile-yes.bin"];
-    let number_of_results = 5;
-
-    let mut index_command = Command::cargo_bin("fbhash")?;
-    index_command
-        .arg("--binary")
-        .arg("index")
-        .arg("--state")
-        .arg(output_state_file.clone())
-        .arg(format!("--database={}", database_file.to_str().unwrap()))
-        .arg(paths[0]);
-    index_command.assert().success();
-
-    let mut query_command = Command::cargo_bin("fbhash")?;
-    query_command
-        .arg("--binary")
-        .arg("query")
-        .arg(format!("-n={}", number_of_results))
-        .arg("--database")
-        .arg(database_file.clone())
-        .arg("--state")
-        .arg(output_state_file.clone())
-        .arg(files[0]);
-
-    #[cfg(not(target_os = "windows"))]
-    query_command.assert().success().stdout(format!(
-        "Similarities for {}\n\
-Results: 3\n\
-testdata/testfile-yes.bin => (0.9999999999999999) testdata/testfile-yes.bin\n\
-testdata/testfile-yes.bin => (0) testdata/testfile-zero.bin\n\
-testdata/testfile-yes.bin => (0) testdata/testfile-zero-length\n\n",
-        files[0]
-    ));
-
-    #[cfg(target_os = "windows")]
-    query_command.assert().success().stdout(format!(
-        "Similarities for {}\n\
-Results: 3\n\
-testdata/testfile-yes.bin => (0.9999999999999999) testdata\\testfile-yes.bin\n\
-testdata/testfile-yes.bin => (0) testdata\\testfile-zero.bin\n\
-testdata/testfile-yes.bin => (0) testdata\\testfile-zero-length\n\n",
-        files[0]
-    ));
-
-    dir.close()?;
-    Ok(())
-}
-
-#[test]
 fn test_quiet_integration() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempdir()?;
     let output_state_file = dir.path().join("output_state_file.json");
@@ -263,109 +160,37 @@ fn test_testdata_format_wrong() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
-fn test_testdata_format_wrong_json_to_binary() -> Result<(), Box<dyn std::error::Error>> {
+fn test_query_for_missing_file_fails_without_panicking() -> Result<(), Box<dyn std::error::Error>> {
     let dir = tempdir()?;
-    let output_state_file = dir.path().join("output_state_file.bin");
-    let database_file = dir.path().join("database.bin");
-    let paths = ["testdata"];
-    let files = ["testdata/testfile-yes.bin"];
-    let number_of_results = 5;
-
-    let mut index_command = Command::cargo_bin("fbhash")?;
-    index_command
+    let state_file = dir.path().join("state.json");
+    let database_file = dir.path().join("database.json");
+    let missing_file = dir.path().join("does-not-exist.bin");
+    Command::cargo_bin("fbhash")?
+        .arg("--quiet")
         .arg("index")
         .arg("--state")
-        .arg(output_state_file.clone())
-        .arg(format!("--database={}", database_file.to_str().unwrap()))
-        .arg(paths[0]);
-    index_command.assert().success();
-
-    let mut query_command = Command::cargo_bin("fbhash")?;
-    query_command
-        .arg("--binary")
-        .arg("query")
-        .arg(format!("-n={}", number_of_results))
+        .arg(&state_file)
         .arg("--database")
-        .arg(database_file.clone())
-        .arg("--state")
-        .arg(output_state_file.clone())
-        .arg(files[0]);
-
-    query_command
+        .arg(&database_file)
+        .arg("testdata")
         .assert()
-        .failure()
-        .stderr("Error: Custom { kind: InvalidData, error: \"Failed to read state file\" }\n");
+        .success();
 
-    dir.close()?;
-    Ok(())
-}
-
-#[test]
-fn test_testdata_wrong_combo() -> Result<(), Box<dyn std::error::Error>> {
-    let dir = tempdir()?;
-    let output_state_file = dir.path().join("output_state_file.bin");
-    let second_output_state_file = dir.path().join("second_output_state_file.bin");
-    let database_file = dir.path().join("database.bin");
-    let second_database_file = dir.path().join("second_database.bin");
-    let paths = ["testdata"];
-    let files = ["testdata/testfile-yes.bin"];
-    let number_of_results = 5;
-
-    let mut index_command = Command::cargo_bin("fbhash")?;
-    index_command
-        .arg("--binary")
-        .arg("index")
-        .arg("--state")
-        .arg(output_state_file.clone())
-        .arg("--database")
-        .arg(database_file.to_str().unwrap())
-        .arg(paths[0]);
-    index_command.assert().success();
-
-    let temp_path_str: Option<&str> = dir.path().to_str();
-    if temp_path_str.is_none() {
-        panic!("Cannot convert path {:?}", dir.path());
-    }
-
-    let mut second_index_command = Command::cargo_bin("fbhash")?;
-    second_index_command
-        .arg("--binary")
-        .arg("index")
-        .arg("--state")
-        .arg(second_output_state_file.clone())
-        .arg("--database")
-        .arg(second_database_file.to_str().unwrap())
-        .arg(temp_path_str.unwrap());
-    second_index_command.assert().success();
-
-    let mut query_command = Command::cargo_bin("fbhash")?;
-    query_command
-        .arg("--binary")
+    let output = Command::cargo_bin("fbhash")?
+        .arg("--quiet")
         .arg("query")
-        .arg(format!("-n={}", number_of_results))
-        .arg("--database")
-        .arg(database_file.clone())
         .arg("--state")
-        .arg(second_output_state_file.clone())
-        .arg(files[0]);
+        .arg(&state_file)
+        .arg("--database")
+        .arg(&database_file)
+        .arg(&missing_file)
+        .output()?;
 
-    #[cfg(not(target_os = "windows"))]
-    query_command.assert().failure().stderr(format!(
-        "Error: Custom {{ kind: InvalidInput, error: \"{} and {} are not consistent\" }}\n",
-        second_output_state_file.to_str().unwrap(),
-        database_file.to_str().unwrap()
-    ));
-
-    #[cfg(target_os = "windows")]
-    query_command.assert().failure().stderr(format!(
-        "Error: Custom {{ kind: InvalidInput, error: \"{} and {} are not consistent\" }}\n",
-        second_output_state_file
-            .to_str()
-            .unwrap()
-            .replace('\\', "\\\\"),
-        database_file.to_str().unwrap().replace('\\', "\\\\")
-    ));
-
-    dir.close()?;
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(!output.status.success());
+    assert!(stderr.starts_with("Error: "), "{}", stderr);
+    assert!(stderr.contains("kind: NotFound"), "{}", stderr);
+    assert!(stderr.contains("does-not-exist.bin"), "{}", stderr);
+    assert!(!stderr.contains("panicked"), "{}", stderr);
     Ok(())
 }

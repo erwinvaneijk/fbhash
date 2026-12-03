@@ -74,7 +74,7 @@ impl std::hash::Hash for Document {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct DocumentCollection {
     files: BTreeSet<String>,
     // Ordering is important, as it determines the order of the digests that
@@ -207,28 +207,6 @@ impl DocumentCollection {
         digest
     }
 }
-
-impl PartialEq for DocumentCollection {
-    fn eq(&self, other: &Self) -> bool {
-        // First check if other contains the same files.
-        let ret: bool = self
-            .files
-            .iter()
-            .zip(other.files.iter())
-            .fold(true, |sum, (a, b)| sum && (a == b));
-        if ret {
-            // Now check if the contents of the digests is the same.
-            self.collection_digests
-                .iter()
-                .zip(other.collection_digests.iter())
-                .fold(true, |acc, (a, b)| acc && (a == b))
-        } else {
-            ret
-        }
-    }
-}
-
-impl Eq for DocumentCollection {}
 
 impl std::hash::Hash for DocumentCollection {
     fn hash<H>(&self, h: &mut H)
@@ -507,6 +485,140 @@ mod tests {
         assert_eq!(cosine_similarity(&zeros, &zeros), 0.0);
         assert_eq!(cosine_similarity(&zeros, &non_zero), 0.0);
         assert_eq!(cosine_similarity(&non_zero, &zeros), 0.0);
+    }
+
+    /// A collection built from two hand-made documents: `[1, 1, 2]` and `[2, 3]`.
+    /// Chunk totals over the collection: 1 -> 2, 2 -> 2, 3 -> 1.
+    fn two_document_collection() -> DocumentCollection {
+        let mut collection = DocumentCollection::new();
+        let first: HashMap<u64, usize> = HashMap::from([(1, 2), (2, 1)]);
+        let second: HashMap<u64, usize> = HashMap::from([(2, 1), (3, 1)]);
+        collection.update_collection(&first, &[String::from("first.bin")]);
+        collection.update_collection(&second, &[String::from("second.bin")]);
+        collection
+    }
+
+    // Pins the weighting as implemented, which differs from the README/paper:
+    // weight = log10(N / total) * log10(1 + f), where N is the number of *distinct chunks*
+    // in the collection (here 3), total is how often the chunk occurs in the whole
+    // collection, and f is how often it occurs in the document. The paper uses the number
+    // of documents for N, the number of documents containing the chunk for total, and
+    // 1 + log10(f) for the document part.
+    #[test]
+    fn test_chunk_weights_match_hand_computed_values() {
+        let collection = two_document_collection();
+        let shared_chunk_idf = (3.0_f64 / 2.0).log10();
+        let rare_chunk_idf = (3.0_f64 / 1.0).log10();
+
+        let first = collection.compute_document_digest(&[1, 1, 2]);
+        let second = collection.compute_document_digest(&[2, 3]);
+
+        let expected_first = [
+            (1, shared_chunk_idf * 3.0_f64.log10()),
+            (2, shared_chunk_idf * 2.0_f64.log10()),
+        ];
+        let expected_second = [
+            (2, shared_chunk_idf * 2.0_f64.log10()),
+            (3, rare_chunk_idf * 2.0_f64.log10()),
+        ];
+        for (actual, expected) in [(first, expected_first), (second, expected_second)] {
+            assert_eq!(actual.len(), expected.len());
+            for ((chunk, weight), (expected_chunk, expected_weight)) in actual.iter().zip(expected)
+            {
+                assert_eq!(*chunk, expected_chunk);
+                assert!(
+                    approx_eq!(f64, *weight, expected_weight, ulps = 2),
+                    "chunk {}: {} != {}",
+                    chunk,
+                    weight,
+                    expected_weight
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_chunks_unknown_to_the_collection_get_no_weight() {
+        let collection = two_document_collection();
+        assert_eq!(collection.compute_document_digest(&[9, 9, 10]), vec![]);
+    }
+
+    #[test]
+    fn test_chunk_occurring_more_often_than_distinct_chunks_gets_negative_weight() {
+        // Chunk 1 occurs 4 times while the collection has 2 distinct chunks: log10(2/4) < 0.
+        let mut collection = DocumentCollection::new();
+        let frequencies: HashMap<u64, usize> = HashMap::from([(1, 4), (2, 1)]);
+        collection.update_collection(&frequencies, &[String::from("only.bin")]);
+
+        let digest = collection.compute_document_digest(&[1, 1, 1, 1, 2]);
+
+        assert_eq!(digest[0].0, 1);
+        assert!(digest[0].1 < 0.0);
+    }
+
+    #[test]
+    fn test_empty_collection_differs_from_one_with_a_file() {
+        let mut collection = DocumentCollection::new();
+        let frequencies: HashMap<u64, usize> = HashMap::from([(1, 1)]);
+        collection.update_collection(&frequencies, &[String::from("a.bin")]);
+
+        assert_ne!(DocumentCollection::new(), collection);
+        assert_ne!(collection, DocumentCollection::new());
+    }
+
+    #[test]
+    fn test_collections_differing_by_one_extra_file_are_not_equal() {
+        let frequencies: HashMap<u64, usize> = HashMap::from([(1, 1)]);
+        let mut one_file = DocumentCollection::new();
+        one_file.update_collection(&frequencies, &[String::from("a.bin")]);
+        let mut two_files = DocumentCollection::new();
+        two_files.update_collection(
+            &frequencies,
+            &[String::from("a.bin"), String::from("b.bin")],
+        );
+
+        assert_ne!(one_file, two_files);
+        assert_ne!(two_files, one_file);
+    }
+
+    #[test]
+    fn test_collections_differing_by_one_extra_chunk_are_not_equal() {
+        let names = [String::from("a.bin")];
+        let mut one_chunk = DocumentCollection::new();
+        one_chunk.update_collection(&HashMap::from([(1, 1)]), &names);
+        let mut two_chunks = DocumentCollection::new();
+        two_chunks.update_collection(&HashMap::from([(1, 1), (2, 1)]), &names);
+
+        assert_ne!(one_chunk, two_chunks);
+        assert_ne!(two_chunks, one_chunk);
+    }
+
+    #[test]
+    fn test_identically_built_collections_are_equal() {
+        assert_eq!(two_document_collection(), two_document_collection());
+    }
+
+    // Pins that Document equality (and hashing) is by file name only, so the same file
+    // with different chunks or digest values counts as the same document.
+    #[test]
+    fn test_documents_are_equal_by_file_name_only() {
+        let document = Document {
+            file: String::from("a.bin"),
+            chunks: vec![1, 2],
+            digest: vec![(1, 0.5)],
+        };
+        let same_name = Document {
+            file: String::from("a.bin"),
+            chunks: vec![],
+            digest: vec![],
+        };
+        let other_name = Document {
+            file: String::from("b.bin"),
+            ..document.clone()
+        };
+
+        assert_eq!(document, same_name);
+        assert_ne!(document, other_name);
     }
 
     #[test]

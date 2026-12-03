@@ -177,6 +177,8 @@ a deliberate mutation of `rehash_digest` (e.g. wrong modulus use) fails it.
 
 ### T-06 · Pin numeric semantics with explicit unit tests (and two equality bugs) · P1 · M
 
+- [x] 2026-12-03
+
 **Why.**
 1. `compute_chunk_weight` (`src/fbhash/similarities.rs:170-191`) uses
    `N = collection_digests.len()` — the number of *distinct chunk hashes* — while the

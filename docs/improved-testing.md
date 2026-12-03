@@ -177,15 +177,23 @@ a deliberate mutation of `rehash_digest` (e.g. wrong modulus use) fails it.
 
 ### T-06 · Pin numeric semantics with explicit unit tests (and two equality bugs) · P1 · M
 
+- [x] 2026-12-03
+
+**Outcome.** `DocumentCollection` now derives `PartialEq`/`Eq`, which replaces the
+`zip`-based impl described below. The weighting and `Document`'s file-only equality are
+pinned by tests as they are; whether to make the weighting match the paper is
+deferred to T-19.
+
 **Why.**
 1. `compute_chunk_weight` (`src/fbhash/similarities.rs:170-191`) uses
    `N = collection_digests.len()` — the number of *distinct chunk hashes* — while the
    README/paper define `N` as the number of *documents*. A numeric unit test with
    hand-computed expected values documents which interpretation is in force and gives
    a concrete baseline if it is ever changed to match the paper (T-19).
-2. `DocumentCollection::eq` (`src/fbhash/similarities.rs:211-229`) `zip`s two
-   collections without checking lengths, so collections with *different* file sets or
-   different digest-map sizes can compare equal. `Document::eq` compares only the
+2. `DocumentCollection::eq` (formerly a hand-written impl in
+   `src/fbhash/similarities.rs`) `zip`ped two collections without checking lengths,
+   so collections with *different* file sets or different digest-map sizes could
+   compare equal. `Document::eq` compares only the
    `file` name (`src/fbhash/similarities.rs:60-64`), which is surprising for a type
    that also carries `chunks` and `digest`.
 
@@ -450,6 +458,13 @@ oracles.
 
 **Done when.** Rust digests match the reference for all three fixtures (or the
 divergence is documented and accepted in the golden file).
+
+**Deferred from T-06.** Decide here whether the chunk weighting should follow the
+paper. Today it uses N = number of distinct chunk values (paper: number of
+documents), the chunk's total occurrences in all files (paper: number of documents
+containing it), and `log10(1 + f)` (paper: `1 + log10(f)`). The first two cause the
+negative weights in the database. Changing any of them changes every score, so the
+T-06 weight tests and `tests/golden/` must be updated with it.
 
 ---
 

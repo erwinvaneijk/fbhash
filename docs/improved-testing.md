@@ -56,6 +56,7 @@ stability of the on-disk formats across runs and toolchain versions.
 | T-22 | Doc comments + at least one runnable doctest | P3 | M |
 | T-23 | Extract the clap command builder for testability | P3 | S |
 | T-24 | CI: clippy on Windows, merge redundant workflows, drop `cargo hack` | P3 | S |
+| T-25 | Replace unmaintained `bincode` (RUSTSEC-2025-0141) | P2 | M |
 
 Suggested first pass (quick, high value): T-01, T-02, T-03, T-04, T-18, T-07.
 
@@ -522,3 +523,21 @@ only; replace `cargo install cargo-hack` + `cargo hack test` with `cargo test`
 
 **Done when.** Clippy runs on all three OSes, one clippy workflow remains, and the
 test step does not require `cargo install`.
+
+### T-25 · Replace unmaintained `bincode` · P2 · M
+
+- [ ]
+
+**Why.** `bincode` 2.0.1, used for the `--binary` state and database files
+(`src/fbhash/index.rs`, `src/fbhash/query.rs`), is flagged unmaintained
+(RUSTSEC-2025-0141). cargo-deny fails on it, so the advisory is ignored in `deny.toml`
+for now; that ignore hides any later advisory against the same ID.
+
+**Do.** Pick a maintained replacement (the advisory suggests `postcard`, `bitcode`,
+`rkyv` or `wincode`) and switch both the writer and reader. This changes the binary
+format: regenerate `tests/golden/*.bin` (see `tests/golden/README.md`), note in
+`CHANGELOG.md` that older binary files no longer load, and remove the ignore from
+`deny.toml`.
+
+**Done when.** `bincode` is gone from `Cargo.lock`, cargo-deny passes without the
+ignore, and the binary golden tests pass on the new files.

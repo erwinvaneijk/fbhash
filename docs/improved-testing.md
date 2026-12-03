@@ -179,15 +179,20 @@ a deliberate mutation of `rehash_digest` (e.g. wrong modulus use) fails it.
 
 - [x] 2026-12-03
 
+**Outcome.** `DocumentCollection` now derives `PartialEq`/`Eq`, which replaces the
+`zip`-based impl described below. The weighting and `Document`'s file-only equality are
+pinned by tests as they are; the weighting's divergence from the paper is still open.
+
 **Why.**
 1. `compute_chunk_weight` (`src/fbhash/similarities.rs:170-191`) uses
    `N = collection_digests.len()` — the number of *distinct chunk hashes* — while the
    README/paper define `N` as the number of *documents*. A numeric unit test with
    hand-computed expected values documents which interpretation is in force and gives
    a concrete baseline if it is ever changed to match the paper (T-19).
-2. `DocumentCollection::eq` (`src/fbhash/similarities.rs:211-229`) `zip`s two
-   collections without checking lengths, so collections with *different* file sets or
-   different digest-map sizes can compare equal. `Document::eq` compares only the
+2. `DocumentCollection::eq` (formerly a hand-written impl in
+   `src/fbhash/similarities.rs`) `zip`ped two collections without checking lengths,
+   so collections with *different* file sets or different digest-map sizes could
+   compare equal. `Document::eq` compares only the
    `file` name (`src/fbhash/similarities.rs:60-64`), which is surprising for a type
    that also carries `chunks` and `digest`.
 

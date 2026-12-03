@@ -181,7 +181,8 @@ a deliberate mutation of `rehash_digest` (e.g. wrong modulus use) fails it.
 
 **Outcome.** `DocumentCollection` now derives `PartialEq`/`Eq`, which replaces the
 `zip`-based impl described below. The weighting and `Document`'s file-only equality are
-pinned by tests as they are; the weighting's divergence from the paper is still open.
+pinned by tests as they are; whether to make the weighting match the paper is
+deferred to T-19.
 
 **Why.**
 1. `compute_chunk_weight` (`src/fbhash/similarities.rs:170-191`) uses
@@ -457,6 +458,13 @@ oracles.
 
 **Done when.** Rust digests match the reference for all three fixtures (or the
 divergence is documented and accepted in the golden file).
+
+**Deferred from T-06.** Decide here whether the chunk weighting should follow the
+paper. Today it uses N = number of distinct chunk values (paper: number of
+documents), the chunk's total occurrences in all files (paper: number of documents
+containing it), and `log10(1 + f)` (paper: `1 + log10(f)`). The first two cause the
+negative weights in the database. Changing any of them changes every score, so the
+T-06 weight tests and `tests/golden/` must be updated with it.
 
 ---
 

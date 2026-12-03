@@ -16,6 +16,7 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fs::File;
 use std::io;
+use std::path::Path;
 
 pub fn file_to_chunks(file: File) -> Vec<u64> {
     let chunk_iterator = ChunkIterator::new(file);
@@ -74,7 +75,7 @@ impl std::hash::Hash for Document {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
 pub struct DocumentCollection {
     files: BTreeSet<String>,
     // Ordering is important, as it determines the order of the digests that
@@ -161,7 +162,7 @@ impl DocumentCollection {
         self.files.contains(name)
     }
 
-    pub fn compute_digest(&self, name: &str) -> io::Result<Vec<(u64, f64)>> {
+    pub fn compute_digest(&self, name: impl AsRef<Path>) -> io::Result<Vec<(u64, f64)>> {
         let file = File::open(name)?;
         let document: Vec<u64> = file_to_chunks(file);
         Ok(self.compute_document_digest(&document))
@@ -395,7 +396,7 @@ mod tests {
 
         assert!(document_collection.exists_file(&name.clone()));
         assert!(!document_collection.collection_digests.is_empty());
-        let doc_vector = document_collection.compute_digest(&name.clone())?;
+        let doc_vector = document_collection.compute_digest(&name)?;
         assert_eq!(doc_vector.len(), 2);
         Ok(())
     }

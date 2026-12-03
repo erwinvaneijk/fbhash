@@ -7,18 +7,10 @@
 // You may obtain a copy of the License at:
 // https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
 
-#[cfg(test)]
-extern crate pretty_assertions;
-#[cfg(test)]
-#[macro_use]
-extern crate float_cmp;
-extern crate clap;
-mod fbhash;
-
 use clap::{arg, value_parser, Arg, ArgAction, Command};
-use fbhash::index::*;
-use fbhash::query::*;
-use fbhash::utils::{Configuration, OutputFormat};
+use fbhash::fbhash::index::index_paths;
+use fbhash::fbhash::query::query_for_results;
+use fbhash::fbhash::utils::{Configuration, OutputFormat};
 use std::path::PathBuf;
 
 fn file_arguments() -> Vec<clap::Arg> {

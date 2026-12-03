@@ -78,6 +78,12 @@ impl ChunkContent {
     }
 }
 
+impl Default for ChunkContent {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[derive(Debug)]
 pub struct ChunkIterator {
     file: File,

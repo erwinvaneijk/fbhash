@@ -65,7 +65,7 @@ fn verify_consistency(_document_collection: &DocumentCollection, _documents: &[D
     all_collection_in_documents && all_documents_in_collection
 }
 
-fn open_state_and_database(
+pub fn open_state_and_database(
     state_path: &PathBuf,
     database_path: &PathBuf,
     config: &Configuration,

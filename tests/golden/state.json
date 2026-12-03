@@ -1,0 +1,12 @@
+{
+  "files": [
+    "testdata/testfile-yes.bin",
+    "testdata/testfile-zero-length",
+    "testdata/testfile-zero.bin"
+  ],
+  "collection_digests": {
+    "0": 506,
+    "2879926931474365": 253,
+    "33279275454869446": 253
+  }
+}

@@ -295,9 +295,6 @@ pub fn ranked_search(
 // it is assumed that the index in the vectors is sorted
 //
 pub fn cosine_similarity(vec1: &[(u64, f64)], vec2: &[(u64, f64)]) -> f64 {
-    if vec1.is_empty() || vec2.is_empty() {
-        return if vec1.len() == vec1.len() { 0. } else { 1. };
-    }
     let mut coll: BTreeMap<u64, (Option<f64>, Option<f64>)> =
         vec1.iter().map(|(k, v)| (*k, (Some(*v), None))).collect();
 
@@ -323,12 +320,18 @@ pub fn cosine_similarity(vec1: &[(u64, f64)], vec2: &[(u64, f64)]) -> f64 {
             }
         },
     );
+    // A vector without weight (empty or all zeros) has no direction: report no similarity
+    // instead of the NaN that 0/0 would give, which would sort above every real score.
+    if norm_a == 0.0 || norm_b == 0.0 {
+        return 0.0;
+    }
     norm_prod / (norm_a.sqrt() * norm_b.sqrt())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fbhash::test_fixtures::{Fixtures, YES_FILE, ZERO_FILE};
     use pretty_assertions::{assert_eq, assert_ne};
     use serde_test::{assert_de_tokens, assert_ser_tokens, assert_tokens, Token};
     use std::fs::File;
@@ -359,7 +362,8 @@ mod tests {
 
     #[test]
     fn test_compute_document_frequencies() -> io::Result<()> {
-        let f = File::open("testdata/testfile-yes.bin")?;
+        let fixtures = Fixtures::new()?;
+        let f = File::open(fixtures.path(YES_FILE))?;
         let m = compute_file_frequencies(f);
 
         assert_ne!(m.is_empty(), true);
@@ -371,7 +375,8 @@ mod tests {
 
     #[test]
     fn test_compute_document_scores() -> io::Result<()> {
-        let f = File::open("testdata/testfile-yes.bin")?;
+        let fixtures = Fixtures::new()?;
+        let f = File::open(fixtures.path(YES_FILE))?;
         let m = compute_document_scores(f);
 
         assert_eq!(m.is_empty(), false);
@@ -401,13 +406,14 @@ mod tests {
 
     #[test]
     fn test_update_collection() -> io::Result<()> {
-        let name = String::from("testdata/testfile-yes.bin");
+        let fixtures = Fixtures::new()?;
+        let name = fixtures.path(YES_FILE);
         let hash: HashMap<u64, usize> = match compute_document(&name.clone()) {
             Ok((_document, file_frequencies)) => file_frequencies,
             Err(_) => HashMap::new(),
         };
         let mut document_collection = DocumentCollection::new();
-        document_collection.update_collection(&hash, &[name.clone()]);
+        document_collection.update_collection(&hash, std::slice::from_ref(&name));
 
         assert!(document_collection.exists_file(&name.clone()));
         assert!(!document_collection.collection_digests.is_empty());
@@ -418,7 +424,8 @@ mod tests {
 
     #[test]
     fn test_document_collection() -> io::Result<()> {
-        let name = String::from("testdata/testfile-yes.bin");
+        let fixtures = Fixtures::new()?;
+        let name = fixtures.path(YES_FILE);
         let mut document_collection = DocumentCollection::new();
         let result = document_collection.add_file(&name);
         let expected_vec = construct_expected_vec();
@@ -455,15 +462,96 @@ mod tests {
     }
 
     #[test]
+    fn test_cosine_similarity_empty_vectors() {
+        let non_empty = vec![(1, 0.5), (2, 1.5)];
+        assert_eq!(cosine_similarity(&[], &[]), 0.0);
+        assert_eq!(cosine_similarity(&[], &non_empty), 0.0);
+        assert_eq!(cosine_similarity(&non_empty, &[]), 0.0);
+    }
+
+    #[test]
+    fn test_cosine_similarity_identical_vectors() {
+        let vec1 = vec![(1, 0.5), (2, 1.5), (7, 3.0)];
+        assert!(approx_eq!(
+            f64,
+            cosine_similarity(&vec1, &vec1),
+            1.0,
+            ulps = 2
+        ));
+    }
+
+    #[test]
+    fn test_cosine_similarity_disjoint_keys() {
+        let vec1 = vec![(1, 0.5), (2, 1.5)];
+        let vec2 = vec![(3, 0.5), (4, 1.5)];
+        assert_eq!(cosine_similarity(&vec1, &vec2), 0.0);
+    }
+
+    #[test]
+    fn test_cosine_similarity_partial_overlap() {
+        // Shared key 2 only: 1*1 / (sqrt(1+1) * sqrt(1+1)) = 0.5
+        let vec1 = vec![(1, 1.0), (2, 1.0)];
+        let vec2 = vec![(2, 1.0), (3, 1.0)];
+        assert!(approx_eq!(
+            f64,
+            cosine_similarity(&vec1, &vec2),
+            0.5,
+            ulps = 2
+        ));
+    }
+
+    #[test]
+    fn test_cosine_similarity_zero_weights() {
+        let zeros = vec![(1, 0.0), (2, 0.0)];
+        let non_zero = vec![(1, 1.0), (2, 2.0)];
+        assert_eq!(cosine_similarity(&zeros, &zeros), 0.0);
+        assert_eq!(cosine_similarity(&zeros, &non_zero), 0.0);
+        assert_eq!(cosine_similarity(&non_zero, &zeros), 0.0);
+    }
+
+    #[test]
     fn test_serialization_of_document() -> io::Result<()> {
-        let name = String::from("testdata/testfile-yes.bin");
+        let fixtures = Fixtures::new()?;
+        let name = fixtures.path(YES_FILE);
         let mut document_collection = DocumentCollection::new();
-        let chunks = document_collection.add_file(&name)?.unwrap().chunks;
-        let doc_vector = document_collection.compute_digest(&name)?;
+        let chunks = document_collection
+            .add_file(&name)?
+            .expect("file is new to the collection")
+            .chunks;
+        let digest = document_collection.compute_digest(&name)?;
         let doc = Document {
             file: name,
             chunks,
-            digest: doc_vector,
+            digest,
+        };
+
+        let serialized = serde_json::to_string(&doc).expect("Document serializes to JSON");
+        let deserialized: Document =
+            serde_json::from_str(&serialized).expect("Document deserializes from JSON");
+
+        // Document's PartialEq only compares `file`, so check every field.
+        assert_eq!(deserialized.file, doc.file);
+        assert_eq!(deserialized.chunks, doc.chunks);
+        assert_eq!(deserialized.digest, doc.digest);
+        assert_eq!(doc.chunks.len(), 506);
+        assert_eq!(doc.chunks.first(), Some(&33279275454869446));
+        assert_eq!(doc.chunks.last(), Some(&2879926931474365));
+        assert_eq!(
+            doc.digest,
+            vec![
+                (2879926931474365, -5.055178171138189),
+                (33279275454869446, -5.055178171138189),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_document_serialization_structure() {
+        let doc = Document {
+            file: String::from("example.bin"),
+            chunks: vec![1, 2],
+            digest: vec![(1, 0.5)],
         };
 
         assert_tokens(
@@ -473,546 +561,36 @@ mod tests {
                     name: "Document",
                     len: 3,
                 },
-                Token::String("file"),
-                Token::String("testdata/testfile-yes.bin"),
-                Token::String("chunks"),
-                Token::Seq { len: Some(506) },
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
-                Token::U64(33279275454869446),
-                Token::U64(2879926931474365),
+                Token::Str("file"),
+                Token::Str("example.bin"),
+                Token::Str("chunks"),
+                Token::Seq { len: Some(2) },
+                Token::U64(1),
+                Token::U64(2),
                 Token::SeqEnd,
                 Token::Str("digest"),
-                Token::Seq { len: Some(2) },
+                Token::Seq { len: Some(1) },
                 Token::Tuple { len: 2 },
-                Token::U64(2879926931474365),
-                Token::F64(-5.055178171138189),
-                Token::TupleEnd,
-                Token::Tuple { len: 2 },
-                Token::U64(33279275454869446),
-                Token::F64(-5.055178171138189),
+                Token::U64(1),
+                Token::F64(0.5),
                 Token::TupleEnd,
                 Token::SeqEnd,
                 Token::StructEnd,
             ],
         );
-
-        Ok(())
     }
 
     #[test]
-    fn test_serialization_document_set_state() {
-        let names = ["testdata/testfile-yes.bin", "testdata/testfile-zero.bin"];
+    fn test_serialization_document_set_state() -> io::Result<()> {
+        let fixtures = Fixtures::new()?;
         let mut document_collection = DocumentCollection::new();
-        let _ = document_collection.add_file(names[0]);
-        let _ = document_collection.add_file(names[1]);
+        // Register under the bare file names, so the expected tokens do not depend on
+        // the temporary directory.
+        for name in [YES_FILE, ZERO_FILE] {
+            let (_document, frequencies) = compute_document(&fixtures.path(name))?;
+            document_collection.update_collection(&frequencies, &[name.to_string()]);
+        }
 
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&document_collection).unwrap()
-        );
         assert_ser_tokens(
             &document_collection,
             &[
@@ -1022,8 +600,8 @@ mod tests {
                 },
                 Token::String("files"),
                 Token::Seq { len: Some(2) },
-                Token::String("testdata/testfile-yes.bin"),
-                Token::String("testdata/testfile-zero.bin"),
+                Token::String(YES_FILE),
+                Token::String(ZERO_FILE),
                 Token::SeqEnd,
                 Token::Str("collection_digests"),
                 Token::Map { len: Some(3) },
@@ -1046,8 +624,8 @@ mod tests {
                 },
                 Token::String("files"),
                 Token::Seq { len: Some(2) },
-                Token::String("testdata/testfile-yes.bin"),
-                Token::String("testdata/testfile-zero.bin"),
+                Token::String(YES_FILE),
+                Token::String(ZERO_FILE),
                 Token::SeqEnd,
                 Token::Str("collection_digests"),
                 Token::Map { len: Some(3) },
@@ -1061,5 +639,6 @@ mod tests {
                 Token::StructEnd,
             ],
         );
+        Ok(())
     }
 }

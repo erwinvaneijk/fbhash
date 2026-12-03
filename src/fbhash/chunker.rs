@@ -132,35 +132,32 @@ impl Iterator for ChunkIterator {
 
 #[cfg(test)]
 mod tests {
-    use super::ChunkIterator;
-    use pretty_assertions::assert_eq;
+    use super::{ChunkIterator, A, CHUNK_SIZE, MODULUS};
+    use pretty_assertions::{assert_eq, assert_ne};
     use std::fs::File;
-    use std::io;
+    use std::io::{self, Write};
+    use tempfile::NamedTempFile;
 
-    #[test]
-    fn test_litmus() {
-        assert_eq!(1, 1)
-    }
-
-    #[test]
-    fn test_litmus2() {
-        assert!(approx_eq!(f32, 2.0 - 1.0, 1.0, epsilon = 0.00001));
+    fn write_temp_file(contents: &[u8]) -> io::Result<NamedTempFile> {
+        let mut file = NamedTempFile::new()?;
+        file.write_all(contents)?;
+        file.flush()?;
+        Ok(file)
     }
 
     #[test]
     fn test_first_chunk_from_zero_file() -> io::Result<()> {
-        let f = File::open("testdata/testfile-zero.bin")?;
-        let mut chunk_iterator = ChunkIterator::new(f);
+        let file = write_temp_file(&vec![0u8; 512])?;
+        let mut chunk_iterator = ChunkIterator::new(File::open(file.path())?);
         let chunk = chunk_iterator.next().unwrap();
-
         assert_eq!(chunk.digest, 0);
         Ok(())
     }
 
     #[test]
     fn test_get_all_chunks_from_zero_file() -> io::Result<()> {
-        let f = File::open("testdata/testfile-zero.bin")?;
-        let chunk_iterator = ChunkIterator::new(f);
+        let file = write_temp_file(&vec![0u8; 512])?;
+        let chunk_iterator = ChunkIterator::new(File::open(file.path())?);
         let chunks: Vec<_> = chunk_iterator.collect();
         assert_eq!(chunks.len(), 512 - 6);
         for chunk in chunks.iter() {
@@ -169,20 +166,94 @@ mod tests {
         Ok(())
     }
 
+    /// The digests of every chunk the iterator yields for a file with `contents`.
+    fn chunk_digests(contents: &[u8]) -> io::Result<Vec<u64>> {
+        let file = write_temp_file(contents)?;
+        Ok(ChunkIterator::new(File::open(file.path())?)
+            .map(|chunk| chunk.digest)
+            .collect())
+    }
+
+    /// The window digest computed from scratch (Horner form), independent of the
+    /// rolling update.
+    fn naive_digest(window: &[u8]) -> u64 {
+        window
+            .iter()
+            .fold(0, |digest, &byte| (digest * A + u64::from(byte)) % MODULUS)
+    }
+
     #[test]
-    fn test_zero_length_file() -> io::Result<()> {
-        let f = File::open("testdata/testfile-zero-length")?;
-        let chunk_iterator = ChunkIterator::new(f);
-        let chunks: Vec<_> = chunk_iterator.collect();
-        // The file is empty, so there should be no chunks.
-        assert_eq!(chunks.len(), 0);
+    fn test_files_shorter_than_the_window_have_no_chunks() -> io::Result<()> {
+        for size in 0..CHUNK_SIZE {
+            assert!(
+                chunk_digests(&vec![0x5a; size])?.is_empty(),
+                "size {}",
+                size
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_file_of_exactly_one_window_has_one_chunk() -> io::Result<()> {
+        let contents = [0x01, 0x80, 0xff, 0x00, 0x7f, 0xfe, 0x10];
+        assert_eq!(chunk_digests(&contents)?, vec![naive_digest(&contents)]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_file_of_n_bytes_has_n_minus_six_chunks() -> io::Result<()> {
+        for (size, expected_chunks) in [(8, 2), (9, 3), (10, 4)] {
+            let contents: Vec<u8> = (0..size).map(|i| (i * 37) as u8).collect();
+            assert_eq!(
+                chunk_digests(&contents)?.len(),
+                expected_chunks,
+                "size {size}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_every_byte_value_matches_naive_digest() -> io::Result<()> {
+        let contents: Vec<u8> = (0..=u8::MAX).collect();
+        let expected: Vec<u64> = contents.windows(CHUNK_SIZE).map(naive_digest).collect();
+
+        let digests = chunk_digests(&contents)?;
+
+        assert_eq!(digests.len(), 250);
+        assert_eq!(digests, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn test_repeated_high_bytes_match_naive_digest() -> io::Result<()> {
+        let contents = [0xffu8; 64];
+        let digests = chunk_digests(&contents)?;
+        assert_eq!(digests, vec![naive_digest(&contents[..CHUNK_SIZE]); 64 - 6]);
+        Ok(())
+    }
+
+    #[test]
+    fn test_changing_the_last_byte_changes_only_the_second_chunk() -> io::Result<()> {
+        let first = chunk_digests(&[1, 2, 3, 4, 5, 6, 7, 8])?;
+        let second = chunk_digests(&[1, 2, 3, 4, 5, 6, 7, 9])?;
+
+        assert_eq!(first[0], second[0]);
+        assert_ne!(first[1], second[1]);
         Ok(())
     }
 
     #[test]
     fn test_get_three_chunks_from_yes_file() -> io::Result<()> {
-        let f = File::open("testdata/testfile-yes.bin")?;
-        let mut chunk_iterator = ChunkIterator::new(f);
+        // generate alternating y\n pattern 512 bytes
+        let pattern = b"y\n";
+        let mut data = Vec::new();
+        for _ in 0..256 {
+            data.extend_from_slice(pattern);
+        }
+        let file = write_temp_file(&data)?;
+        let mut chunk_iterator = ChunkIterator::new(File::open(file.path())?);
         let chunk0 = chunk_iterator.next().unwrap();
         assert_eq!(chunk0.digest, 33279275454869446);
         let chunk1 = chunk_iterator.next().unwrap();
@@ -194,10 +265,13 @@ mod tests {
 
     #[test]
     fn test_get_all_chunks_from_yes_file() -> io::Result<()> {
-        // This file contains 'y' and '\n' for 256 times. The digests should
-        // thus be alternating.
-        let f = File::open("testdata/testfile-yes.bin")?;
-        let chunk_iterator = ChunkIterator::new(f);
+        let pattern = b"y\n";
+        let mut data = Vec::new();
+        for _ in 0..256 {
+            data.extend_from_slice(pattern);
+        }
+        let file = write_temp_file(&data)?;
+        let chunk_iterator = ChunkIterator::new(File::open(file.path())?);
         let chunks: Vec<_> = chunk_iterator.collect();
         assert_eq!(chunks.len(), 512 - 6);
         for (i, chunk) in chunks.iter().enumerate() {

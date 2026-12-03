@@ -77,7 +77,10 @@ fn assert_matches_golden(binary: bool) -> Result<(), Box<dyn std::error::Error>>
         let file_name = produced.file_name().expect("output path has a file name");
         let golden = golden_dir.join(file_name);
         assert!(
-            fs::read(&produced)? == fs::read(&golden)?,
+            fs::read(&produced)?
+                == fs::read(&golden).map_err(|error| {
+                    format!("cannot read golden file {}: {error}", golden.display())
+                })?,
             "{} differs from {}: the on-disk format changed",
             produced.display(),
             golden.display()

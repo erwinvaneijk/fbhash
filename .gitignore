@@ -9,3 +9,4 @@ index.json
 more_database.yaml
 small_test.sh
 state.json
+!tests/golden/*.json

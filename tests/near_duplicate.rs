@@ -1,6 +1,6 @@
 // This file is part of fbhash
 //
-// Copyright (C) 2025 Erwin J. van Eijk
+// Copyright (C) 2026 Erwin J. van Eijk
 //
 // Licensed under the EUPL, Version 1.2 or – as soon they will be approved by the European Commission - subsequent versions of the EUPL.
 // You may not use this work except in compliance with the License.

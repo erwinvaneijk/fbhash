@@ -343,6 +343,8 @@ appropriate):
 
 ### T-13 · CLI error-path and argument tests · P2 · M
 
+- [x] 2026-12-03
+
 **Why.** The integration suite covers happy paths and two corrupt-format cases, but
 nothing about: missing state file, missing database file, nonexistent index paths,
 `--json --binary` together (clap conflict), no subcommand (required), unknown
@@ -372,6 +374,8 @@ is indexing with multiple `INPUT` arguments (the clap arg is `num_args(1..)` +
 
 ### T-15 · Robust CLI assertions · P2 · S
 
+- [x] 2026-12-03
+
 **Why.** `tests/integration.rs` matches stderr against exact `Debug` renderings such
 as `"Error: Custom { kind: InvalidData, error: Error(\"expected value\", line: 1,
 column: 1) }\n"` — that string is produced by `std`/`serde_json` internals and will
@@ -389,6 +393,8 @@ times.
 **Done when.** No test string contains `Custom { kind:`; the cfg duplication is gone.
 
 ### T-16 · `-n` edge values and default · P3 · S
+
+- [x] 2026-12-03
 
 **Why.** `-n` is declared `ArgAction::Append` but read with `get_one::<usize>`
 (`src/main.rs:69-71,118-120`), so `fbhash query -n 2 -n 3` silently uses `2`. Also

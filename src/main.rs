@@ -26,7 +26,7 @@ fn file_arguments() -> Vec<clap::Arg> {
 
 fn main() -> std::io::Result<()> {
     let matches = Command::new("fbhash")
-        .version("0.1.0")
+        .version(env!("CARGO_PKG_VERSION"))
         .author("Erwin van Eijk")
         .about("Find near duplicates of files")
         .subcommand_required(true)
@@ -58,8 +58,9 @@ fn main() -> std::io::Result<()> {
                         .long("number")
                         .required(false)
                         .value_parser(value_parser!(usize))
+                        .default_value("5")
                         .help("How many results to return")
-                        .action(ArgAction::Append),
+                        .action(ArgAction::Set),
                 )
                 .args(file_arguments())
                 .arg(
@@ -109,7 +110,7 @@ fn main() -> std::io::Result<()> {
             .expect("--state has a default");
         let number_of_results = *query_subcommand_matches
             .get_one::<usize>("RESULT_SIZE")
-            .unwrap_or(&(5_usize));
+            .expect("-n has a default");
         query_for_results(
             state_path,
             database_path,

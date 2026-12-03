@@ -86,27 +86,27 @@ fn main() -> std::io::Result<()> {
     if let Some(subcommand_matches) = matches.subcommand_matches("index") {
         let paths: Vec<&PathBuf> = subcommand_matches
             .get_many::<PathBuf>("INPUT")
-            .unwrap()
+            .expect("clap requires INPUT")
             .collect::<Vec<&PathBuf>>();
         let output_state_file = subcommand_matches
             .get_one::<PathBuf>("state")
-            .expect("collection_state.json");
+            .expect("--state has a default");
         let results_file = subcommand_matches
             .get_one::<PathBuf>("database")
-            .expect("database.json");
+            .expect("--database has a default");
 
         index_paths(paths.as_slice(), output_state_file, results_file, &config)?;
     } else if let Some(query_subcommand_matches) = matches.subcommand_matches("query") {
         let files: Vec<&PathBuf> = query_subcommand_matches
             .get_many::<PathBuf>("FILE_TO_QUERY")
-            .unwrap()
+            .expect("clap requires FILE_TO_QUERY")
             .collect::<Vec<&PathBuf>>();
         let database_path = query_subcommand_matches
             .get_one::<PathBuf>("database")
-            .unwrap();
+            .expect("--database has a default");
         let state_path = query_subcommand_matches
             .get_one::<PathBuf>("state")
-            .unwrap();
+            .expect("--state has a default");
         let number_of_results = *query_subcommand_matches
             .get_one::<usize>("RESULT_SIZE")
             .unwrap_or(&(5_usize));

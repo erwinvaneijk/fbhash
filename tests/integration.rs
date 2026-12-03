@@ -158,3 +158,39 @@ fn test_testdata_format_wrong() -> Result<(), Box<dyn std::error::Error>> {
     dir.close()?;
     Ok(())
 }
+
+#[test]
+fn test_query_for_missing_file_fails_without_panicking() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempdir()?;
+    let state_file = dir.path().join("state.json");
+    let database_file = dir.path().join("database.json");
+    let missing_file = dir.path().join("does-not-exist.bin");
+    Command::cargo_bin("fbhash")?
+        .arg("--quiet")
+        .arg("index")
+        .arg("--state")
+        .arg(&state_file)
+        .arg("--database")
+        .arg(&database_file)
+        .arg("testdata")
+        .assert()
+        .success();
+
+    let output = Command::cargo_bin("fbhash")?
+        .arg("--quiet")
+        .arg("query")
+        .arg("--state")
+        .arg(&state_file)
+        .arg("--database")
+        .arg(&database_file)
+        .arg(&missing_file)
+        .output()?;
+
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(!output.status.success());
+    assert!(stderr.starts_with("Error: "), "{}", stderr);
+    assert!(stderr.contains("kind: NotFound"), "{}", stderr);
+    assert!(stderr.contains("does-not-exist.bin"), "{}", stderr);
+    assert!(!stderr.contains("panicked"), "{}", stderr);
+    Ok(())
+}

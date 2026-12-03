@@ -255,6 +255,8 @@ dependency.
 
 ### T-09 · Error paths: stop panicking in library code · P1 · M
 
+- [x] 2026-12-03
+
 **Why.** Several paths turn "bad input" into process panics, which is bad for a
 forensic tool and currently *untestable* as behavior:
 - `read_database_in_json` (`src/fbhash/query.rs:31`): malformed JSON line →

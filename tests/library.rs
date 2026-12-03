@@ -137,3 +137,64 @@ fn test_state_and_database_from_different_indexes_are_rejected() -> std::io::Res
     );
     Ok(())
 }
+
+#[test]
+fn test_malformed_json_database_line_is_invalid_data() -> std::io::Result<()> {
+    let (_dir, state, database) = index_testdata(OutputFormat::Json)?;
+    let mut contents = std::fs::read_to_string(&database)?;
+    contents.push_str("this is not json\n");
+    std::fs::write(&database, contents)?;
+    let config = Configuration::new(OutputFormat::Json, true);
+
+    let error = open_state_and_database(&state, &database, &config)
+        .expect_err("a malformed database line must be an error");
+
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert!(error.to_string().contains("database line 4"), "{}", error);
+    Ok(())
+}
+
+#[test]
+fn test_truncated_binary_database_is_invalid_data() -> std::io::Result<()> {
+    let (_dir, state, database) = index_testdata(OutputFormat::Binary)?;
+    let contents = std::fs::read(&database)?;
+    std::fs::write(&database, &contents[..contents.len() / 2])?;
+    let config = Configuration::new(OutputFormat::Binary, true);
+
+    let error = open_state_and_database(&state, &database, &config)
+        .expect_err("a truncated database must be an error");
+
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn test_unreadable_subdirectory_is_an_error_naming_it() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir()?;
+    let corpus = dir.path().join("corpus");
+    let locked = corpus.join("locked");
+    std::fs::create_dir_all(&locked)?;
+    std::fs::write(corpus.join("readable.bin"), b"some readable content")?;
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))?;
+    if std::fs::read_dir(&locked).is_ok() {
+        // Running as root: permissions are not enforced, so there is nothing to test.
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))?;
+        return Ok(());
+    }
+
+    let result = index_paths(
+        &[&corpus],
+        &dir.path().join("state"),
+        &dir.path().join("database"),
+        &Configuration::new(OutputFormat::Json, true),
+    );
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))?;
+
+    let error = result.expect_err("an unreadable subdirectory must be an error");
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+    assert!(error.to_string().contains("locked"), "{}", error);
+    Ok(())
+}

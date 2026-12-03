@@ -25,16 +25,16 @@ fn read_database_in_json<R: BufRead>(
 ) -> Result<Vec<Document>, std::io::Error> {
     let progress_bar = create_progress_bar(expected_files as u64, config);
     let mut documents: Vec<Document> = Vec::new();
-    for line in file.lines() {
-        match line {
-            Ok(ok_line) => {
-                let doc: Document = serde_json::from_str(ok_line.as_str()).unwrap();
-                documents.push(doc.clone());
-                progress_bar.inc(1);
-                progress_bar.set_message(format!("{:?}", doc.file.as_str()));
-            }
-            Err(v) => panic!("{}", v),
-        }
+    for (line_number, line) in file.lines().enumerate() {
+        let doc: Document = serde_json::from_str(&line?).map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("database line {}: {}", line_number + 1, error),
+            )
+        })?;
+        progress_bar.inc(1);
+        progress_bar.set_message(format!("{:?}", doc.file.as_str()));
+        documents.push(doc);
     }
     progress_bar.finish_and_clear();
     Ok(documents)
@@ -48,7 +48,9 @@ fn read_database_binary<R: BufRead>(
     let progress_bar = create_progress_bar(expected_files as u64, config);
     let config: config::Configuration = bincode::config::standard();
     let documents: Vec<Document> =
-        bincode::serde::decode_from_std_read(&mut progress_bar.wrap_read(file), config).unwrap();
+        bincode::serde::decode_from_std_read(&mut progress_bar.wrap_read(file), config).map_err(
+            |error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()),
+        )?;
     progress_bar.finish_and_clear();
     Ok(documents)
 }
@@ -72,10 +74,7 @@ pub fn open_state_and_database(
 ) -> Result<(DocumentCollection, Vec<Document>), std::io::Error> {
     let state_file = File::open(state_path)?;
     let progress_bar = create_progress_bar(state_file.metadata()?.len(), config);
-    progress_bar.println(format!(
-        "Reading state from path: {}",
-        state_path.to_str().expect("Valid filename")
-    ));
+    progress_bar.println(format!("Reading state from path: {}", state_path.display()));
     let document_collection: DocumentCollection = match config.output_format {
         OutputFormat::Json => serde_json::from_reader(&mut progress_bar.wrap_read(state_file))?,
         OutputFormat::Binary => {
@@ -97,7 +96,7 @@ pub fn open_state_and_database(
 
     progress_bar.println(format!(
         "Reading the database with the files: {}",
-        database_path.to_str().expect("Valid filename")
+        database_path.display()
     ));
     progress_bar.finish_and_clear();
     let inner_file = File::open(database_path)?;
@@ -114,8 +113,8 @@ pub fn open_state_and_database(
             std::io::ErrorKind::InvalidInput,
             format!(
                 "{} and {} are not consistent",
-                state_path.to_str().expect("Valid filename"),
-                database_path.to_str().expect("Valid filename")
+                state_path.display(),
+                database_path.display()
             ),
         ))
     } else {
@@ -134,9 +133,10 @@ pub fn query_for_results(
         open_state_and_database(state_path, database_path, config)?;
     for file_name in files {
         let document = document_collection
-            .compute_digest(file_name.to_str().expect("Valid filename"))
-            .ok()
-            .unwrap();
+            .compute_digest(file_name)
+            .map_err(|error| {
+                std::io::Error::new(error.kind(), format!("{}: {}", file_name.display(), error))
+            })?;
         let progress_bar =
             create_progress_bar(document_collection.number_of_files() as u64, config);
         if !config.quiet {
@@ -157,15 +157,12 @@ pub fn query_for_results(
         // Get the best results first.
         results.reverse();
         progress_bar.finish_and_clear();
-        println!(
-            "Similarities for {}",
-            file_name.to_str().expect("Valid filename")
-        );
+        println!("Similarities for {}", file_name.display());
         println!("Results: {}", results.len());
         for result in &results {
             println!(
                 "{} => ({}) {}",
-                file_name.to_str().expect("Valid filename"),
+                file_name.display(),
                 result.0,
                 result.1.file
             );

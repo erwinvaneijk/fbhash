@@ -134,6 +134,8 @@ as appropriate, and no dead branch remains in `cosine_similarity`.
 
 ### T-04 · Chunker edge-case sizes and byte alphabet · P1 · S
 
+- [x] 2026-12-03
+
 **Why.** Today the chunker is only exercised with 0, 512 (all-zero) and 512
 (alternating `y\n`) byte files — all highly regular. Missing: files shorter than the
 7-byte window, exactly-windowed files, and the full 256-byte alphabet (the current
@@ -204,6 +206,8 @@ to compare lengths.
 ## 3. Making the code testable
 
 ### T-07 · Self-contained fixtures · P2 · S
+
+- [x] 2026-12-03
 
 **Why.** Every unit test opens `testdata/...` with a CWD-relative path
 (`chunker.rs:152,162,174,184,194`, `similarities.rs:362,374,404,421,459,1007`,

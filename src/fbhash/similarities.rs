@@ -331,6 +331,7 @@ pub fn cosine_similarity(vec1: &[(u64, f64)], vec2: &[(u64, f64)]) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fbhash::test_fixtures::{Fixtures, YES_FILE, ZERO_FILE};
     use pretty_assertions::{assert_eq, assert_ne};
     use serde_test::{assert_de_tokens, assert_ser_tokens, assert_tokens, Token};
     use std::fs::File;
@@ -361,7 +362,8 @@ mod tests {
 
     #[test]
     fn test_compute_document_frequencies() -> io::Result<()> {
-        let f = File::open("testdata/testfile-yes.bin")?;
+        let fixtures = Fixtures::new()?;
+        let f = File::open(fixtures.path(YES_FILE))?;
         let m = compute_file_frequencies(f);
 
         assert_ne!(m.is_empty(), true);
@@ -373,7 +375,8 @@ mod tests {
 
     #[test]
     fn test_compute_document_scores() -> io::Result<()> {
-        let f = File::open("testdata/testfile-yes.bin")?;
+        let fixtures = Fixtures::new()?;
+        let f = File::open(fixtures.path(YES_FILE))?;
         let m = compute_document_scores(f);
 
         assert_eq!(m.is_empty(), false);
@@ -403,7 +406,8 @@ mod tests {
 
     #[test]
     fn test_update_collection() -> io::Result<()> {
-        let name = String::from("testdata/testfile-yes.bin");
+        let fixtures = Fixtures::new()?;
+        let name = fixtures.path(YES_FILE);
         let hash: HashMap<u64, usize> = match compute_document(&name.clone()) {
             Ok((_document, file_frequencies)) => file_frequencies,
             Err(_) => HashMap::new(),
@@ -420,7 +424,8 @@ mod tests {
 
     #[test]
     fn test_document_collection() -> io::Result<()> {
-        let name = String::from("testdata/testfile-yes.bin");
+        let fixtures = Fixtures::new()?;
+        let name = fixtures.path(YES_FILE);
         let mut document_collection = DocumentCollection::new();
         let result = document_collection.add_file(&name);
         let expected_vec = construct_expected_vec();
@@ -506,7 +511,8 @@ mod tests {
 
     #[test]
     fn test_serialization_of_document() -> io::Result<()> {
-        let name = String::from("testdata/testfile-yes.bin");
+        let fixtures = Fixtures::new()?;
+        let name = fixtures.path(YES_FILE);
         let mut document_collection = DocumentCollection::new();
         let chunks = document_collection
             .add_file(&name)?
@@ -575,11 +581,15 @@ mod tests {
     }
 
     #[test]
-    fn test_serialization_document_set_state() {
-        let names = ["testdata/testfile-yes.bin", "testdata/testfile-zero.bin"];
+    fn test_serialization_document_set_state() -> io::Result<()> {
+        let fixtures = Fixtures::new()?;
         let mut document_collection = DocumentCollection::new();
-        let _ = document_collection.add_file(names[0]);
-        let _ = document_collection.add_file(names[1]);
+        // Register under the bare file names, so the expected tokens do not depend on
+        // the temporary directory.
+        for name in [YES_FILE, ZERO_FILE] {
+            let (_document, frequencies) = compute_document(&fixtures.path(name))?;
+            document_collection.update_collection(&frequencies, &[name.to_string()]);
+        }
 
         assert_ser_tokens(
             &document_collection,
@@ -590,8 +600,8 @@ mod tests {
                 },
                 Token::String("files"),
                 Token::Seq { len: Some(2) },
-                Token::String("testdata/testfile-yes.bin"),
-                Token::String("testdata/testfile-zero.bin"),
+                Token::String(YES_FILE),
+                Token::String(ZERO_FILE),
                 Token::SeqEnd,
                 Token::Str("collection_digests"),
                 Token::Map { len: Some(3) },
@@ -614,8 +624,8 @@ mod tests {
                 },
                 Token::String("files"),
                 Token::Seq { len: Some(2) },
-                Token::String("testdata/testfile-yes.bin"),
-                Token::String("testdata/testfile-zero.bin"),
+                Token::String(YES_FILE),
+                Token::String(ZERO_FILE),
                 Token::SeqEnd,
                 Token::Str("collection_digests"),
                 Token::Map { len: Some(3) },
@@ -629,5 +639,6 @@ mod tests {
                 Token::StructEnd,
             ],
         );
+        Ok(())
     }
 }

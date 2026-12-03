@@ -180,16 +180,16 @@ pub fn query_for_results(
 mod tests {
     use super::*;
     use crate::fbhash::index::index_paths;
+    use crate::fbhash::test_fixtures::{Fixtures, YES_FILE};
     use float_cmp::approx_eq;
     use pretty_assertions::assert_eq;
-    use std::path::Path;
     use tempfile::tempdir;
 
     #[test]
     fn test_deserialization_from_string() {
-        let s = "{\"file\":\"testdata/testfile-zero.bin\",\"chunks\":[],\"digest\":[[0, -8.252427688355256]]}";
+        let s = "{\"file\":\"example.bin\",\"chunks\":[],\"digest\":[[0, -8.252427688355256]]}";
         let doc: Document = serde_json::from_slice(s.as_bytes()).unwrap();
-        assert_eq!("testdata/testfile-zero.bin", doc.file);
+        assert_eq!("example.bin", doc.file);
         assert!(approx_eq!(
             f64,
             -8.252427,
@@ -204,9 +204,10 @@ mod tests {
         let state_path = dir.path().join("output_state_file.json");
         let config = Configuration::new(OutputFormat::Json, true);
         let database_file = dir.path().join("database.json").to_path_buf();
-        let test_data_path = PathBuf::from("testdata");
+        let fixtures = Fixtures::new()?;
+        let test_data_path = fixtures.dir().to_path_buf();
         let paths: Vec<&PathBuf> = vec![&test_data_path];
-        let file_name = Path::new("testdata").join("testfile-yes.bin").to_path_buf();
+        let file_name = PathBuf::from(fixtures.path(YES_FILE));
         let files = [file_name];
         // First index everything
         index_paths(paths.as_slice(), &state_path, &database_file, &config)?;

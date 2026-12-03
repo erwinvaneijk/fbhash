@@ -16,3 +16,6 @@ pub mod index;
 pub mod query;
 
 pub mod utils;
+
+#[cfg(test)]
+pub mod test_fixtures;

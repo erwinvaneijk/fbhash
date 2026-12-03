@@ -208,52 +208,28 @@ pub fn index_paths(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fbhash::test_fixtures::{Fixtures, EMPTY_FILE, YES_FILE, ZERO_FILE};
     use pretty_assertions::assert_eq;
-    use std::path::Path;
-
-    // TODO:
-    //   Move this to a separate testing toolkit?
-    fn eq_lists<T>(a: &[T], b: &[T]) -> bool
-    where
-        T: PartialEq + Ord,
-    {
-        let mut a: Vec<_> = a.iter().collect();
-        let mut b: Vec<_> = b.iter().collect();
-        a.sort();
-        b.sort();
-
-        a == b
-    }
+    use std::fs;
 
     #[test]
-    #[cfg(not(target_os = "windows"))]
-    fn test_get_files_from_path() {
-        let test_path = PathBuf::from("testdata");
-        let result = get_files_from_dir(&test_path);
-        assert!(eq_lists(
-            &[
-                Path::new("testdata/testfile-zero-length").to_owned(),
-                Path::new("testdata/testfile-yes.bin").to_owned(),
-                Path::new("testdata/testfile-zero.bin").to_owned(),
-            ],
-            &result[..]
-        ));
-        assert_eq!(result.len(), 3);
-    }
+    fn test_get_files_from_dir_returns_only_files_depth_first_by_name() -> io::Result<()> {
+        let fixtures = Fixtures::new()?;
+        let nested = fixtures.dir().join("nested");
+        fs::create_dir(&nested)?;
+        fs::write(nested.join("inner.bin"), b"inner")?;
 
-    #[test]
-    #[cfg(target_os = "windows")]
-    fn test_get_files_from_path() {
-        let test_path = PathBuf::from("testdata");
-        let result = get_files_from_dir(&test_path);
-        assert!(eq_lists(
-            &[
-                Path::new("testdata\\testfile-yes.bin").to_owned(),
-                Path::new("testdata\\testfile-zero-length").to_owned(),
-                Path::new("testdata\\testfile-zero.bin").to_owned(),
-            ],
-            &result[..]
-        ));
-        assert_eq!(result.len(), 3);
+        let result = get_files_from_dir(&fixtures.dir().to_path_buf());
+
+        assert_eq!(
+            result,
+            vec![
+                nested.join("inner.bin"),
+                fixtures.dir().join(YES_FILE),
+                fixtures.dir().join(EMPTY_FILE),
+                fixtures.dir().join(ZERO_FILE),
+            ]
+        );
+        Ok(())
     }
 }

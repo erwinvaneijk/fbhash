@@ -135,32 +135,29 @@ mod tests {
     use super::ChunkIterator;
     use pretty_assertions::assert_eq;
     use std::fs::File;
-    use std::io;
+    use std::io::{self, Write};
+    use tempfile::NamedTempFile;
 
-    #[test]
-    fn test_litmus() {
-        assert_eq!(1, 1)
-    }
-
-    #[test]
-    fn test_litmus2() {
-        assert!(approx_eq!(f32, 2.0 - 1.0, 1.0, epsilon = 0.00001));
+    fn write_temp_file(contents: &[u8]) -> io::Result<NamedTempFile> {
+        let mut file = NamedTempFile::new()?;
+        file.write_all(contents)?;
+        file.flush()?;
+        Ok(file)
     }
 
     #[test]
     fn test_first_chunk_from_zero_file() -> io::Result<()> {
-        let f = File::open("testdata/testfile-zero.bin")?;
-        let mut chunk_iterator = ChunkIterator::new(f);
+        let file = write_temp_file(&vec![0u8; 512])?;
+        let mut chunk_iterator = ChunkIterator::new(File::open(file.path())?);
         let chunk = chunk_iterator.next().unwrap();
-
         assert_eq!(chunk.digest, 0);
         Ok(())
     }
 
     #[test]
     fn test_get_all_chunks_from_zero_file() -> io::Result<()> {
-        let f = File::open("testdata/testfile-zero.bin")?;
-        let chunk_iterator = ChunkIterator::new(f);
+        let file = write_temp_file(&vec![0u8; 512])?;
+        let chunk_iterator = ChunkIterator::new(File::open(file.path())?);
         let chunks: Vec<_> = chunk_iterator.collect();
         assert_eq!(chunks.len(), 512 - 6);
         for chunk in chunks.iter() {
@@ -171,18 +168,40 @@ mod tests {
 
     #[test]
     fn test_zero_length_file() -> io::Result<()> {
-        let f = File::open("testdata/testfile-zero-length")?;
-        let chunk_iterator = ChunkIterator::new(f);
+        let file = write_temp_file(&[])?;
+        let chunk_iterator = ChunkIterator::new(File::open(file.path())?);
         let chunks: Vec<_> = chunk_iterator.collect();
-        // The file is empty, so there should be no chunks.
         assert_eq!(chunks.len(), 0);
         Ok(())
     }
 
     #[test]
+    fn test_small_sizes() -> io::Result<()> {
+        for size in 0..7 {
+            let file = write_temp_file(&vec![0u8; size])?;
+            let iterator = ChunkIterator::new(File::open(file.path())?);
+            let chunks: Vec<_> = iterator.collect();
+            assert_eq!(chunks.len(), 0);
+        }
+        // size 7
+        let file = write_temp_file(&[0u8; 7])?;
+        let mut iterator = ChunkIterator::new(File::open(file.path())?);
+        let chunk = iterator.next().unwrap();
+        assert_eq!(chunk.digest, 0);
+        assert!(iterator.next().is_none());
+        Ok(())
+    }
+
+    #[test]
     fn test_get_three_chunks_from_yes_file() -> io::Result<()> {
-        let f = File::open("testdata/testfile-yes.bin")?;
-        let mut chunk_iterator = ChunkIterator::new(f);
+        // generate alternating y\n pattern 512 bytes
+        let pattern = b"y\n";
+        let mut data = Vec::new();
+        for _ in 0..256 {
+            data.extend_from_slice(pattern);
+        }
+        let file = write_temp_file(&data)?;
+        let mut chunk_iterator = ChunkIterator::new(File::open(file.path())?);
         let chunk0 = chunk_iterator.next().unwrap();
         assert_eq!(chunk0.digest, 33279275454869446);
         let chunk1 = chunk_iterator.next().unwrap();
@@ -194,10 +213,13 @@ mod tests {
 
     #[test]
     fn test_get_all_chunks_from_yes_file() -> io::Result<()> {
-        // This file contains 'y' and '\n' for 256 times. The digests should
-        // thus be alternating.
-        let f = File::open("testdata/testfile-yes.bin")?;
-        let chunk_iterator = ChunkIterator::new(f);
+        let pattern = b"y\n";
+        let mut data = Vec::new();
+        for _ in 0..256 {
+            data.extend_from_slice(pattern);
+        }
+        let file = write_temp_file(&data)?;
+        let chunk_iterator = ChunkIterator::new(File::open(file.path())?);
         let chunks: Vec<_> = chunk_iterator.collect();
         assert_eq!(chunks.len(), 512 - 6);
         for (i, chunk) in chunks.iter().enumerate() {

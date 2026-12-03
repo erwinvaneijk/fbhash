@@ -28,6 +28,7 @@ use crate::fbhash::utils::*;
 
 fn get_files_from_dir(start_path: &PathBuf) -> Vec<PathBuf> {
     WalkDir::new(start_path)
+        .sort_by_file_name()
         .follow_links(false)
         .into_iter()
         .map(|e| e.ok().unwrap().path().to_owned())

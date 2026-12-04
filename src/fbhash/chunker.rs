@@ -125,7 +125,7 @@ impl<R: Read> Iterator for ChunkIterator<R> {
                 }
             }
             Some(last_chunk) => {
-                let mut b: Vec<u8> = vec![1];
+                let mut b = [0u8; 1];
                 match self.file.read(&mut b) {
                     Ok(0) => None,
                     Ok(..) => {

@@ -16,13 +16,24 @@ use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fs::File;
 use std::io;
+use std::io::BufReader;
 use std::path::Path;
 
 /// The digests of all 7-byte windows of `file`, in file order.
 pub fn file_to_chunks(file: File) -> Vec<u64> {
-    let chunk_iterator = ChunkIterator::new(file);
+    let chunk_iterator = ChunkIterator::new(BufReader::new(file));
     let chunks: Vec<u64> = chunk_iterator.into_iter().map(|e| e.digest).collect();
     chunks
+}
+
+/// How often each window digest occurs in `file`, counted while reading, so memory grows
+/// with the number of distinct windows rather than with the file size.
+pub fn file_frequencies(file: File) -> HashMap<u64, usize> {
+    let mut frequencies: HashMap<u64, usize> = HashMap::new();
+    for chunk in ChunkIterator::new(BufReader::new(file)) {
+        *frequencies.entry(chunk.digest).or_insert(0) += 1;
+    }
+    frequencies
 }
 
 /// How often each digest occurs in `doc`, ordered by digest.
@@ -40,7 +51,7 @@ pub fn compute_document(file_name: &str) -> io::Result<(Document, HashMap<u64, u
     let file = File::open(file_name)?;
     let chunks = file_to_chunks(file);
     let mut file_frequencies: HashMap<u64, usize> = HashMap::new();
-    for chunk in chunks.clone() {
+    for &chunk in &chunks {
         file_frequencies
             .entry(chunk)
             .and_modify(|e| *e += 1)
@@ -178,8 +189,7 @@ impl DocumentCollection {
     /// Read the file `name` and compute its digest against this collection.
     pub fn compute_digest(&self, name: impl AsRef<Path>) -> io::Result<Vec<(u64, f64)>> {
         let file = File::open(name)?;
-        let document: Vec<u64> = file_to_chunks(file);
-        Ok(self.compute_document_digest(&document))
+        Ok(self.compute_frequencies_digest(&file_frequencies(file)))
     }
 
     /// The FbHash chunk score from the paper: the chunk weight `1 + log10(f)`, for a chunk
@@ -209,6 +219,20 @@ impl DocumentCollection {
                     .map(|weight| (**chunk, weight))
             })
             .collect();
+        digest
+    }
+
+    /// The digest of a document given as its chunk `frequencies`, as
+    /// [`compute_document_digest`](Self::compute_document_digest) computes it.
+    pub fn compute_frequencies_digest(&self, frequencies: &HashMap<u64, usize>) -> Vec<(u64, f64)> {
+        let mut digest: Vec<(u64, f64)> = frequencies
+            .iter()
+            .filter_map(|(&chunk, &count)| {
+                self.compute_chunk_weight(chunk, count)
+                    .map(|weight| (chunk, weight))
+            })
+            .collect();
+        digest.sort_unstable_by_key(|&(chunk, _)| chunk);
         digest
     }
 }
@@ -522,6 +546,24 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_frequencies_digest_matches_chunk_digest() -> io::Result<()> {
+        let fixtures = Fixtures::new()?;
+        let collection = two_document_collection();
+        let chunks = [3, 1, 2, 1, 9];
+        let frequencies = HashMap::from([(1, 2), (2, 1), (3, 1), (9, 1)]);
+
+        assert_eq!(
+            collection.compute_frequencies_digest(&frequencies),
+            collection.compute_document_digest(&chunks)
+        );
+        assert_eq!(
+            file_frequencies(File::open(fixtures.path(YES_FILE))?),
+            compute_file_frequencies(File::open(fixtures.path(YES_FILE))?)
+        );
+        Ok(())
     }
 
     #[test]

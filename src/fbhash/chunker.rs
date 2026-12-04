@@ -14,11 +14,14 @@ const CHUNK_SIZE: usize = 7;
 const A: u64 = 255;
 const MODULUS: u64 = 801385653117583579;
 
+/// The digest of one 7-byte window of a file.
 #[derive(Clone, Debug, Copy)]
 pub struct Chunk {
+    /// The Rabin-Karp rolling hash of the window.
     pub digest: u64,
 }
 
+/// The current 7-byte window and the state needed to roll its hash forward.
 #[derive(Debug)]
 pub struct ChunkContent {
     current_number: usize,
@@ -27,6 +30,7 @@ pub struct ChunkContent {
 }
 
 impl ChunkContent {
+    /// An all-zero window.
     #[allow(dead_code)]
     pub fn new() -> ChunkContent {
         ChunkContent {
@@ -36,9 +40,9 @@ impl ChunkContent {
         }
     }
 
-    //
-    // Initialize the content with the first bytes
-    //
+    /// Fill the window with the first 7 bytes and return their digest.
+    ///
+    /// Panics if `v` is not exactly 7 bytes long.
     pub fn setup(&mut self, v: &[u8]) -> Chunk {
         self.content.copy_from_slice(v);
         Chunk {
@@ -46,9 +50,8 @@ impl ChunkContent {
         }
     }
 
-    /*
-     * Compute the new digest, starting with previous.
-     */
+    /// Slide the window one byte, appending `new_byte`, and return the new digest.
+    /// `previous` is the digest of the window before the slide.
     pub fn update(&mut self, previous: u64, new_byte: u8) -> Chunk {
         // Shift everything one byte to the left
         let first_byte = self.content[0];
@@ -84,6 +87,8 @@ impl Default for ChunkContent {
     }
 }
 
+/// Iterates over the digests of every 7-byte window of a file, in order.
+/// A file shorter than 7 bytes yields nothing.
 #[derive(Debug)]
 pub struct ChunkIterator {
     file: File,
@@ -93,6 +98,7 @@ pub struct ChunkIterator {
 }
 
 impl ChunkIterator {
+    /// Iterate over the windows of `file`, read from its current position.
     #[allow(dead_code)]
     pub fn new(file: File) -> ChunkIterator {
         ChunkIterator {

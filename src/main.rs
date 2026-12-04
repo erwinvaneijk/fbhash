@@ -7,73 +7,14 @@
 // You may obtain a copy of the License at:
 // https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
 
-use clap::{arg, value_parser, Arg, ArgAction, Command};
+use fbhash::cli::build_cli;
 use fbhash::fbhash::index::index_paths;
 use fbhash::fbhash::query::query_for_results;
 use fbhash::fbhash::utils::{Configuration, OutputFormat};
 use std::path::PathBuf;
 
-fn file_arguments() -> Vec<clap::Arg> {
-    vec![
-        arg!(-d --database <DATABASE_FILE>)
-            .value_parser(value_parser!(PathBuf))
-            .default_value("database.json"),
-        arg!(-s --state <STATE_FILE>)
-            .value_parser(value_parser!(PathBuf))
-            .default_value("state.json"),
-    ]
-}
-
 fn main() -> std::io::Result<()> {
-    let matches = Command::new("fbhash")
-        .version(env!("CARGO_PKG_VERSION"))
-        .author("Erwin van Eijk")
-        .about("Find near duplicates of files")
-        .subcommand_required(true)
-        .arg(
-            arg!(-j --json "Output the results in json format")
-                .conflicts_with("binary")
-                .action(ArgAction::SetTrue),
-        )
-        .arg(
-            arg!(-b --binary "Output the results in binary format")
-                .conflicts_with("json")
-                .action(ArgAction::SetTrue),
-        )
-        .arg(arg!(-q --quiet "Suppress all output but the end result").action(ArgAction::SetTrue))
-        .subcommand(
-            Command::new("index").args(file_arguments()).arg(
-                arg!(<INPUT> ... "Path to directories to process")
-                    .required(true)
-                    .value_parser(value_parser!(PathBuf))
-                    .num_args(1..)
-                    .action(ArgAction::Append),
-            ),
-        )
-        .subcommand(
-            Command::new("query")
-                .arg(
-                    Arg::new("RESULT_SIZE")
-                        .short('n')
-                        .long("number")
-                        .required(false)
-                        .value_parser(value_parser!(usize))
-                        .default_value("5")
-                        .help("How many results to return")
-                        .action(ArgAction::Set),
-                )
-                .args(file_arguments())
-                .arg(
-                    Arg::new("FILE_TO_QUERY")
-                        .required(true)
-                        .help("The file to query in the index")
-                        .required(true)
-                        .value_parser(value_parser!(PathBuf))
-                        .action(ArgAction::Append)
-                        .num_args(1..),
-                ),
-        )
-        .get_matches();
+    let matches = build_cli().get_matches();
 
     let output_format = if matches.get_flag("binary") {
         OutputFormat::Binary

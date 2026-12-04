@@ -74,6 +74,8 @@ fn open_naming_path(path: &Path) -> std::io::Result<File> {
     })
 }
 
+/// Read an index written by [`index_paths`](crate::fbhash::index::index_paths). Fails if
+/// a file is missing or unreadable, or if the state and database list different files.
 pub fn open_state_and_database(
     state_path: &Path,
     database_path: &Path,
@@ -129,6 +131,8 @@ pub fn open_state_and_database(
     }
 }
 
+/// For each of `files`, print the `number_of_results` indexed files most similar to it,
+/// best first, to standard output.
 pub fn query_for_results(
     state_path: &Path,
     database_path: &Path,

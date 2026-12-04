@@ -54,9 +54,9 @@ stability of the on-disk formats across runs and toolchain versions.
 | T-19 | Cross-check digests against the Python reference implementation | P2 | M | Done |
 | T-20 | Measure and report coverage (`cargo llvm-cov`) | P2 | S | Done |
 | T-21 | Fuzz targets (chunker, state/database decoders) | P2 | M | Open |
-| T-22 | Doc comments + at least one runnable doctest | P3 | M | Open |
-| T-23 | Extract the clap command builder for testability | P3 | S | Open |
-| T-24 | CI: clippy on Windows, merge redundant workflows, drop `cargo hack` | P3 | S | Open |
+| T-22 | Doc comments + at least one runnable doctest | P3 | M | Done |
+| T-23 | Extract the clap command builder for testability | P3 | S | Done |
+| T-24 | CI: clippy on Windows, merge redundant workflows, drop `cargo hack` | P3 | S | Done |
 | T-25 | Replace unmaintained `bincode` (RUSTSEC-2025-0141) | P2 | M | Open |
 
 Suggested first pass (quick, high value): T-01, T-02, T-03, T-04, T-18, T-07.
@@ -561,6 +561,12 @@ README; known findings are fixed in code.
 
 ### T-22 · Doc comments + at least one runnable doctest · P3 · M
 
+- [x] 2026-12-04
+
+**Outcome.** Every public item has a doc comment, and `lib.rs` sets
+`#![warn(missing_docs)]`, which CI's `--deny warnings` turns into an error. The
+crate-level example indexes a temporary directory and queries it as a doctest.
+
 **Why.** No public item has a doc comment (CLAUDE.md requires it), so there are no
 doctests either. With the lib split (T-08) doctests become the cheapest way to test
 and document the public API at once.
@@ -572,6 +578,13 @@ tempdir, query it) as a doctest.
 **Done when.** `cargo doc` warns about nothing, and `cargo test --doc` runs ≥1 test.
 
 ### T-23 · Extract the clap command builder · P3 · S
+
+- [x] 2026-12-04
+
+**Outcome.** `fbhash::cli::build_cli()` builds the command; `main()` only dispatches.
+Unit tests in `src/cli.rs` cover the format conflict, the missing and unknown
+subcommand, the repeated `-n`, a missing index path, the defaults and clap's own
+`debug_assert`. The CLI tests in `tests/integration.rs` stay as end-to-end checks.
 
 **Why.** The entire `Command` tree is built inline in `main()`
 (`src/main.rs:36-83`), so argument validation (conflicts, required args, the `-n`
@@ -586,6 +599,16 @@ dispatcher.
 unit-tested without spawning a process.
 
 ### T-24 · CI tidy-up · P3 · S
+
+- [x] 2026-12-04
+
+**Outcome.** No reason for the Windows clippy skip was recorded (it came in with
+`923560b`), and clippy is clean for `x86_64-pc-windows-msvc`, so the skip is gone.
+`rust-clippy.yml` is deleted, which also ends its SARIF upload to code scanning. Tests
+run with `cargo test`, without installing `cargo-hack`. Found on the way: the matrix
+installed its toolchain but never selected it, so every leg ran on the runner's
+default stable. It now runs `rustup default` with clippy and rustfmt installed; the
+MSRV (1.85) passes clippy and the tests locally.
 
 **Why.**
 - Clippy is skipped on `windows-latest` (`.github/workflows/build.yml:45-47`) — the

@@ -7,14 +7,19 @@
 // You may obtain a copy of the License at:
 // https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
 
+/// Rolling-hash chunking of files into 7-byte window digests.
 pub mod chunker;
 
+/// Chunk weighting, document digests and similarity ranking.
 pub mod similarities;
 
+/// Indexing directories into a state file and a database file.
 pub mod index;
 
+/// Querying an index for the files most similar to a given file.
 pub mod query;
 
+/// Output settings and progress bars shared by indexing and querying.
 pub mod utils;
 
 #[cfg(test)]

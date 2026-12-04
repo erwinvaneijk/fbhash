@@ -20,6 +20,7 @@ const TEXT_LENGTH: usize = 4096;
 const ORIGINAL: &str = "orig.txt";
 const EDITED: &str = "edited.txt";
 const OTHER: &str = "other.txt";
+const FILLER_DOCUMENTS: usize = 20;
 
 /// `original` with 5% of its bytes overwritten, in word-sized runs: 25 bytes in every
 /// 500-byte block.
@@ -33,15 +34,37 @@ fn edit_five_percent(original: &[u8]) -> Vec<u8> {
     edited
 }
 
-/// Write the three documents into `corpus`: an original, a 5% edit of it, and an
-/// unrelated text of the same length.
+/// Write the documents into `corpus`: an original, a 5% edit of it, an unrelated text of
+/// the same length, and filler documents.
 fn write_corpus(corpus: &Path) -> std::io::Result<()> {
     let original = &include_bytes!("../README.md")[..TEXT_LENGTH];
     let unrelated = &include_bytes!("../LICENSE")[..TEXT_LENGTH];
     fs::write(corpus.join(ORIGINAL), original)?;
     fs::write(corpus.join(EDITED), edit_five_percent(original))?;
     fs::write(corpus.join(OTHER), unrelated)?;
+    // FbHash weights a chunk by log10(N / df): in a 3-document index a chunk only the edited
+    // copy has outweighs a shared one almost 3 to 1, so the edits dominate the score. Filler
+    // documents sharing nothing with the texts make N realistic without changing any df.
+    for index in 0..FILLER_DOCUMENTS {
+        fs::write(
+            corpus.join(format!("filler-{:02}.bin", index)),
+            pseudo_random_bytes(index as u64, TEXT_LENGTH),
+        )?;
+    }
     Ok(())
+}
+
+/// `length` deterministic pseudo-random bytes for `seed` (xorshift64).
+fn pseudo_random_bytes(seed: u64, length: usize) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(6364136223846793005) | 1;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        })
+        .collect()
 }
 
 /// Run `fbhash` with the global flags, then the subcommand and its arguments.
@@ -68,7 +91,7 @@ fn ranked_others(
         binary,
         &[
             "query".as_ref(),
-            "-n=10".as_ref(),
+            "-n=100".as_ref(),
             "--state".as_ref(),
             state.as_os_str(),
             "--database".as_ref(),
@@ -122,8 +145,16 @@ fn assert_near_duplicates_are_found(binary: bool) -> Result<(), Box<dyn std::err
     for (query, counterpart) in [(EDITED, ORIGINAL), (ORIGINAL, EDITED)] {
         let ranking = ranked_others(binary, &state, &database, &corpus.join(query))?;
 
-        let names: Vec<&str> = ranking.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, [counterpart, OTHER], "ranking for {}", query);
+        assert_eq!(
+            ranking[0].0, counterpart,
+            "ranking for {}: {:?}",
+            query, ranking
+        );
+        let other_score = ranking
+            .iter()
+            .find(|(name, _)| name == OTHER)
+            .map(|(_, score)| *score)
+            .expect("the unrelated text is ranked");
         assert!(
             ranking[0].1 > 0.9,
             "{} -> {} scored {}",
@@ -132,11 +163,11 @@ fn assert_near_duplicates_are_found(binary: bool) -> Result<(), Box<dyn std::err
             ranking[0].1
         );
         assert!(
-            ranking[1].1 < 0.2,
+            other_score < 0.2,
             "{} -> {} scored {}",
             query,
             OTHER,
-            ranking[1].1
+            other_score
         );
     }
     Ok(())

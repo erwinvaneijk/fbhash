@@ -13,6 +13,7 @@ use std::cell::RefCell;
 use std::fs::File;
 use std::io;
 use std::io::prelude::*;
+use std::io::BufWriter;
 use std::sync::mpsc;
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -46,11 +47,11 @@ fn get_files_from_dir(start_path: &PathBuf) -> io::Result<Vec<PathBuf>> {
 
 // Write the results to a binary file.
 fn write_database_state_binary(results: &[Document], results_file: &PathBuf) -> io::Result<()> {
-    let mut output = File::create(results_file)?;
+    let mut output = BufWriter::new(File::create(results_file)?);
     let config: bincode::config::Configuration = bincode::config::standard();
     bincode::serde::encode_into_std_write(results, &mut output, config)
         .map_err(io::Error::other)?;
-    Ok(())
+    output.flush()
 }
 
 fn write_database_state(
@@ -62,14 +63,15 @@ fn write_database_state(
         OutputFormat::Binary => write_database_state_binary(updated_results, results_file),
         OutputFormat::Json => {
             let final_progress = create_progress_bar(updated_results.len() as u64, config);
-            let mut output = File::create(results_file)?;
+            let mut output = BufWriter::new(File::create(results_file)?);
             updated_results
                 .iter()
                 .progress_with(final_progress)
                 .try_for_each(|doc| {
                     serde_json::to_writer(&mut output, doc)?;
                     output.write_all(b"\n")
-                })
+                })?;
+            output.flush()
         }
     }
 }
@@ -164,7 +166,8 @@ pub fn index_paths(
         );
     }
 
-    let mut state_output = File::create(output_state_file)?;
+    // Buffered: the serializers issue many small writes. Flushed explicitly to see errors.
+    let mut state_output = BufWriter::new(File::create(output_state_file)?);
     let doc_ref: &DocumentCollection = &(document_collection.borrow());
     match config.output_format {
         OutputFormat::Json => serde_json::to_writer_pretty(&mut state_output, doc_ref)?,
@@ -174,6 +177,7 @@ pub fn index_paths(
                 .map_err(io::Error::other)?;
         }
     }
+    state_output.flush()?;
 
     if !config.quiet {
         println!("{} Updating statistics...", style("[4/5]").bold().dim());

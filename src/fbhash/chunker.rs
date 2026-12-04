@@ -189,6 +189,16 @@ mod tests {
             .fold(0, |digest, &byte| (digest * A + u64::from(byte)) % MODULUS)
     }
 
+    // Digests computed by the Python reference implementation (ninostephen/fbhash,
+    // `rollHash` on a single window), pinning the base, modulus and power order.
+    #[test]
+    fn test_window_digests_match_the_python_reference() -> io::Result<()> {
+        assert_eq!(chunk_digests(b"QWERTYU")?, vec![22364398602707005]);
+        assert_eq!(chunk_digests(b"abcdefg")?, vec![26775457943052388]);
+        assert_eq!(chunk_digests(b"zzzzzzz")?, vec![33674982375068282]);
+        Ok(())
+    }
+
     #[test]
     fn test_files_shorter_than_the_window_have_no_chunks() -> io::Result<()> {
         for size in 0..CHUNK_SIZE {

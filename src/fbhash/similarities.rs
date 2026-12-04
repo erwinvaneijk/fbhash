@@ -78,6 +78,8 @@ impl std::hash::Hash for Document {
 #[derive(Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
 pub struct DocumentCollection {
     files: BTreeSet<String>,
+    // For each chunk digest, the number of indexed documents that contain it (the
+    // paper's document frequency, df).
     // Ordering is important, as it determines the order of the digests that
     // are created for the file contents.
     // Using HashBuildHasher enables that insertion order stays the same.
@@ -126,14 +128,7 @@ impl DocumentCollection {
         if !self.exists_file(name) {
             match compute_document(name) {
                 Ok((document, file_frequencies)) => {
-                    // Update internal state.
-                    for (k, v) in file_frequencies {
-                        self.collection_digests
-                            .entry(k)
-                            .and_modify(|e| *e += v)
-                            .or_insert(v);
-                    }
-                    self.files.insert(name.to_string());
+                    self.update_collection(&file_frequencies, &[name.to_string()]);
                     Ok(Some(document))
                 }
                 Err(v) => Err(v),
@@ -148,11 +143,9 @@ impl DocumentCollection {
         frequencies: &HashMap<u64, usize>,
         names: &[String],
     ) -> usize {
-        for (k, v) in frequencies.iter() {
-            self.collection_digests
-                .entry(*k)
-                .and_modify(|e| *e += v)
-                .or_insert(*v);
+        // Each document counts once per distinct chunk, however often the chunk occurs in it.
+        for chunk in frequencies.keys() {
+            *self.collection_digests.entry(*chunk).or_insert(0) += 1;
         }
         self.files.extend(names.iter().cloned());
         self.collection_digests.len()
@@ -168,34 +161,21 @@ impl DocumentCollection {
         Ok(self.compute_document_digest(&document))
     }
 
+    /// The FbHash chunk score from the paper: the chunk weight `1 + log10(f)`, for a chunk
+    /// occurring `f` times in the document, times the document weight `log10(N / df)`, with
+    /// `N` the number of indexed documents and `df` the number of them containing the chunk.
+    /// Chunks that no indexed document contains get no score.
     fn compute_chunk_weight(&self, chunk: u64, frequency: usize) -> Option<f64> {
-        if frequency == 0 {
-            None
-        } else {
-            let entry = self.collection_digests.get(&chunk);
-            match entry {
-                None => None,
-                Some(value) => {
-                    let count = *value as f64;
-                    if *value > 0 && frequency > 0 {
-                        let n = self.collection_digests.len() as f64;
-                        let doc_weight = (n / count).log10();
-                        // Avoid getting infinity as an answer, as it will not serialize well with json
-                        let chunk_weight = (1.0_f64 + frequency as f64).log10();
-                        Some(doc_weight * chunk_weight)
-                    } else {
-                        None
-                    }
-                }
-            }
+        let document_frequency = *self.collection_digests.get(&chunk)?;
+        if frequency == 0 || document_frequency == 0 {
+            return None;
         }
+        let document_weight = (self.files.len() as f64 / document_frequency as f64).log10();
+        let chunk_weight = 1.0 + (frequency as f64).log10();
+        Some(chunk_weight * document_weight)
     }
 
     pub fn compute_document_digest(&self, doc: &[u64]) -> Vec<(u64, f64)> {
-        // The following is correct according to the paper
-        // let frequencies = compute_document_frequencies(doc.clone());
-        // doc.into_iter().map(|chunk| self.compute_chunk_weight(chunk, frequencies.count(&chunk))).collect()
-        // This is correct according to my understanding of how TF/IDF works.
         // Because hashed_doc gets a BTreeMap, it is in sorted order. And because of that
         // it will also have the same order as the internal state chunks.
         let hashed_doc = compute_document_frequencies(doc);
@@ -483,7 +463,7 @@ mod tests {
     }
 
     /// A collection built from two hand-made documents: `[1, 1, 2]` and `[2, 3]`.
-    /// Chunk totals over the collection: 1 -> 2, 2 -> 2, 3 -> 1.
+    /// Documents containing each chunk: 1 -> 1, 2 -> 2, 3 -> 1.
     fn two_document_collection() -> DocumentCollection {
         let mut collection = DocumentCollection::new();
         let first: HashMap<u64, usize> = HashMap::from([(1, 2), (2, 1)]);
@@ -493,29 +473,18 @@ mod tests {
         collection
     }
 
-    // Pins the weighting as implemented, which differs from the README/paper:
-    // weight = log10(N / total) * log10(1 + f), where N is the number of *distinct chunks*
-    // in the collection (here 3), total is how often the chunk occurs in the whole
-    // collection, and f is how often it occurs in the document. The paper uses the number
-    // of documents for N, the number of documents containing the chunk for total, and
-    // 1 + log10(f) for the document part.
+    // The paper's weighting: (1 + log10(f)) * log10(N / df), with N = 2 documents here.
     #[test]
     fn test_chunk_weights_match_hand_computed_values() {
         let collection = two_document_collection();
-        let shared_chunk_idf = (3.0_f64 / 2.0).log10();
-        let rare_chunk_idf = (3.0_f64 / 1.0).log10();
+        let rare_chunk_idf = (2.0_f64 / 1.0).log10();
 
         let first = collection.compute_document_digest(&[1, 1, 2]);
         let second = collection.compute_document_digest(&[2, 3]);
 
-        let expected_first = [
-            (1, shared_chunk_idf * 3.0_f64.log10()),
-            (2, shared_chunk_idf * 2.0_f64.log10()),
-        ];
-        let expected_second = [
-            (2, shared_chunk_idf * 2.0_f64.log10()),
-            (3, rare_chunk_idf * 2.0_f64.log10()),
-        ];
+        // Chunk 2 is in both documents, so it carries no weight.
+        let expected_first = [(1, (1.0 + 2.0_f64.log10()) * rare_chunk_idf), (2, 0.0)];
+        let expected_second = [(2, 0.0), (3, rare_chunk_idf)];
         for (actual, expected) in [(first, expected_first), (second, expected_second)] {
             assert_eq!(actual.len(), expected.len());
             for ((chunk, weight), (expected_chunk, expected_weight)) in actual.iter().zip(expected)
@@ -539,16 +508,22 @@ mod tests {
     }
 
     #[test]
-    fn test_chunk_occurring_more_often_than_distinct_chunks_gets_negative_weight() {
-        // Chunk 1 occurs 4 times while the collection has 2 distinct chunks: log10(2/4) < 0.
+    fn test_frequent_chunks_never_get_negative_weight() {
+        // Chunk 1 occurs 4 times in the only document: before the paper's weighting this
+        // gave log10(2 / 4) < 0. Now df <= N, so weights are never negative.
         let mut collection = DocumentCollection::new();
         let frequencies: HashMap<u64, usize> = HashMap::from([(1, 4), (2, 1)]);
         collection.update_collection(&frequencies, &[String::from("only.bin")]);
+        collection.update_collection(&HashMap::from([(3, 1)]), &[String::from("other.bin")]);
 
         let digest = collection.compute_document_digest(&[1, 1, 1, 1, 2]);
 
-        assert_eq!(digest[0].0, 1);
-        assert!(digest[0].1 < 0.0);
+        assert_eq!(digest.len(), 2);
+        assert!(
+            digest.iter().all(|(_, weight)| *weight > 0.0),
+            "{:?}",
+            digest
+        );
     }
 
     #[test]
@@ -646,8 +621,9 @@ mod tests {
         assert_eq!(
             doc.digest,
             vec![
-                (2879926931474365, -5.055178171138189),
-                (33279275454869446, -5.055178171138189),
+                // The collection holds only this document: N = df = 1, so log10(N / df) = 0.
+                (2879926931474365, 0.0),
+                (33279275454869446, 0.0),
             ]
         );
         Ok(())
@@ -713,11 +689,11 @@ mod tests {
                 Token::Str("collection_digests"),
                 Token::Map { len: Some(3) },
                 Token::U64(0),
-                Token::U64(506),
+                Token::U64(1),
                 Token::U64(2879926931474365),
-                Token::U64(253),
+                Token::U64(1),
                 Token::U64(33279275454869446),
-                Token::U64(253),
+                Token::U64(1),
                 Token::MapEnd,
                 Token::StructEnd,
             ],
@@ -737,11 +713,11 @@ mod tests {
                 Token::Str("collection_digests"),
                 Token::Map { len: Some(3) },
                 Token::U64(2879926931474365),
-                Token::U64(253),
+                Token::U64(1),
                 Token::U64(33279275454869446),
-                Token::U64(253),
+                Token::U64(1),
                 Token::U64(0),
-                Token::U64(506),
+                Token::U64(1),
                 Token::MapEnd,
                 Token::StructEnd,
             ],

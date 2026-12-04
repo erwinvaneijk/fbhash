@@ -138,8 +138,9 @@ impl Iterator for ChunkIterator {
 
 #[cfg(test)]
 mod tests {
-    use super::{ChunkIterator, A, CHUNK_SIZE, MODULUS};
+    use super::{ChunkContent, ChunkIterator, A, CHUNK_SIZE, MODULUS};
     use pretty_assertions::{assert_eq, assert_ne};
+    use proptest::prelude::*;
     use std::fs::File;
     use std::io::{self, Write};
     use tempfile::NamedTempFile;
@@ -288,5 +289,30 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn prop_chunk_stream_matches_naive_digests(
+            contents in proptest::collection::vec(any::<u8>(), 0..=200)
+        ) {
+            let expected: Vec<u64> = contents.windows(CHUNK_SIZE).map(naive_digest).collect();
+            prop_assert_eq!(chunk_digests(&contents)?, expected);
+        }
+
+        #[test]
+        fn prop_rolling_update_matches_naive_digest_of_next_window(
+            contents in proptest::collection::vec(any::<u8>(), CHUNK_SIZE + 1..=200)
+        ) {
+            let mut chunk_content = ChunkContent::new();
+            let mut digest = chunk_content.setup(&contents[..CHUNK_SIZE]).digest;
+            for (offset, &byte) in contents[CHUNK_SIZE..].iter().enumerate() {
+                digest = chunk_content.update(digest, byte).digest;
+                let window = &contents[offset + 1..offset + 1 + CHUNK_SIZE];
+                prop_assert_eq!(digest, naive_digest(window));
+            }
+        }
     }
 }

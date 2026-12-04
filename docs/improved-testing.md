@@ -37,7 +37,7 @@ stability of the on-disk formats across runs and toolchain versions.
 | T-02 | Replace 506-token `serde_test` block with round-trip tests | P1 | S | Done |
 | T-03 | `cosine_similarity` edge cases (includes a dead branch / suspected bug) | P1 | S | Done |
 | T-04 | Chunker edge-case sizes and byte alphabet | P1 | S | Done |
-| T-05 | Property-based test: rolling hash vs. naive recomputation | P1 | M | Open |
+| T-05 | Property-based test: rolling hash vs. naive recomputation | P1 | M | Done |
 | T-06 | Pin numeric semantics with explicit unit tests (IDF `N`, equality bugs) | P1 | M | Done |
 | T-07 | Self-contained fixtures (generate in tempdir, drop CWD-relative paths) | P2 | S | Done |
 | T-08 | Split crate into lib + bin | P2 | M | Done |
@@ -158,6 +158,14 @@ T-07):
 size contract.
 
 ### T-05 · Property-based test: rolling hash vs. naive recomputation · P1 · M
+
+- [x] 2026-12-04
+
+**Outcome.** Two 256-case property tests in `chunker.rs` check the chunk stream and
+each rolling update against a from-scratch digest. Mutating the power of `A` or the
+incoming byte in `rehash_digest` fails them. Mutating the modulus does not, and cannot:
+the largest window digest (255 in every byte, about 7.0e16) is below `MODULUS`
+(about 8.0e17), so `% MODULUS` never changes a value.
 
 **Why.** The core of the algorithm is the Rabin-Karp rolling update
 (`rehash_digest`, `src/fbhash/chunker.rs:62-67`). Today it is only cross-validated on

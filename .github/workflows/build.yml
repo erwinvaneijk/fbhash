@@ -48,3 +48,20 @@ jobs:
       - name: Run tests
         run: cargo hack test
 
+  coverage:
+    needs: conventional
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Measure coverage
+        run: |
+          cargo llvm-cov --all-features --summary-only | tee coverage.txt
+          {
+            echo '## Coverage'
+            echo '```'
+            sed -n '/^Filename/,$p' coverage.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

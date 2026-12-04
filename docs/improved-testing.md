@@ -52,7 +52,7 @@ stability of the on-disk formats across runs and toolchain versions.
 | T-17 | Golden-file regression tests for state/database formats | P1 | M | Done |
 | T-18 | Determinism test: index twice, compare outputs byte-for-byte | P1 | S | Done |
 | T-19 | Cross-check digests against the Python reference implementation | P2 | M | Done |
-| T-20 | Measure and report coverage (`cargo llvm-cov`) | P2 | S | Open |
+| T-20 | Measure and report coverage (`cargo llvm-cov`) | P2 | S | Done |
 | T-21 | Fuzz targets (chunker, state/database decoders) | P2 | M | Open |
 | T-22 | Doc comments + at least one runnable doctest | P3 | M | Open |
 | T-23 | Extract the clap command builder for testability | P3 | S | Open |
@@ -514,6 +514,24 @@ T-06 weight tests and `tests/golden/` must be updated with it.
 ## 6. Tooling and CI
 
 ### T-20 · Measure and report coverage · P2 · S
+
+- [x] 2026-12-04
+
+**Outcome.** The `coverage` job in `build.yml` runs `cargo llvm-cov --all-features
+--summary-only` and writes the per-file table to the run's summary page. Locally:
+`cargo install cargo-llvm-cov`, `rustup component add llvm-tools-preview`, then the
+same command. The CLI tests count, because cargo-llvm-cov also instruments the binary
+they run. No threshold yet. Baseline on 2026-12-04 (line coverage):
+
+| File | Lines | Missed | Cover |
+|------|------:|-------:|------:|
+| `chunker.rs` | 176 | 4 | 97.7% |
+| `index.rs` | 177 | 19 | 89.3% |
+| `query.rs` | 179 | 2 | 98.9% |
+| `similarities.rs` | 498 | 33 | 93.4% |
+| `utils.rs` | 14 | 4 | 71.4% |
+| `main.rs` | 94 | 1 | 98.9% |
+| **Total** (incl. test fixtures) | 1151 | 63 | 94.5% |
 
 **Why.** Without numbers, "is this area tested?" stays a vibe. The project already
 runs a full test matrix in CI; `cargo-llvm-cov` slots in cheaply.

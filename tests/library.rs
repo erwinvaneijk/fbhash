@@ -198,3 +198,77 @@ fn test_unreadable_subdirectory_is_an_error_naming_it() -> std::io::Result<()> {
     assert!(error.to_string().contains("locked"), "{}", error);
     Ok(())
 }
+
+/// Create `dir/name` holding one file per entry of `files`.
+fn corpus(dir: &Path, name: &str, files: &[&str]) -> std::io::Result<PathBuf> {
+    let corpus = dir.join(name);
+    std::fs::create_dir(&corpus)?;
+    for file in files {
+        std::fs::write(corpus.join(file), format!("the contents of {}", file))?;
+    }
+    Ok(corpus)
+}
+
+/// The file names (without directories) recorded in an index's state and database.
+fn indexed_names(state: &Path, database: &Path) -> std::io::Result<(Vec<String>, Vec<String>)> {
+    let config = Configuration::new(OutputFormat::Json, true);
+    let (collection, documents) = open_state_and_database(state, database, &config)?;
+    let name = |path: &str| {
+        Path::new(path)
+            .file_name()
+            .expect("an indexed path has a file name")
+            .to_string_lossy()
+            .into_owned()
+    };
+    let mut state_names: Vec<String> = collection.get_files().iter().map(|f| name(f)).collect();
+    let mut database_names: Vec<String> = documents.iter().map(|d| name(&d.file)).collect();
+    state_names.sort();
+    database_names.sort();
+    Ok((state_names, database_names))
+}
+
+#[test]
+fn test_reindexing_into_the_same_files_replaces_the_index() -> std::io::Result<()> {
+    let dir = tempdir()?;
+    let first = corpus(dir.path(), "first", &["a.txt", "b.txt"])?;
+    let second = corpus(dir.path(), "second", &["c.txt"])?;
+    let state = dir.path().join("state.json");
+    let database = dir.path().join("database.json");
+    let config = Configuration::new(OutputFormat::Json, true);
+
+    index_paths(&[&first], &state, &database, &config)?;
+    index_paths(&[&second], &state, &database, &config)?;
+
+    let expected = vec![String::from("c.txt")];
+    assert_eq!(
+        indexed_names(&state, &database)?,
+        (expected.clone(), expected)
+    );
+    Ok(())
+}
+
+#[test]
+fn test_indexing_several_paths_at_once_includes_all_files() -> std::io::Result<()> {
+    let dir = tempdir()?;
+    let first = corpus(dir.path(), "first", &["a.txt", "b.txt"])?;
+    let second = corpus(dir.path(), "second", &["c.txt"])?;
+    let state = dir.path().join("state.json");
+    let database = dir.path().join("database.json");
+
+    index_paths(
+        &[&first, &second],
+        &state,
+        &database,
+        &Configuration::new(OutputFormat::Json, true),
+    )?;
+
+    let expected: Vec<String> = ["a.txt", "b.txt", "c.txt"]
+        .iter()
+        .map(|n| n.to_string())
+        .collect();
+    assert_eq!(
+        indexed_names(&state, &database)?,
+        (expected.clone(), expected)
+    );
+    Ok(())
+}

@@ -304,3 +304,41 @@ fn test_repeated_number_flag_is_rejected() -> TestResult {
         .stderr(contains("cannot be used multiple times"));
     Ok(())
 }
+
+#[test]
+#[cfg(unix)]
+fn test_unreadable_file_is_skipped_with_a_warning() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir()?;
+    let corpus = dir.path().join("corpus");
+    fs::create_dir(&corpus)?;
+    fs::write(corpus.join("readable.txt"), "some readable content")?;
+    let locked = corpus.join("locked.txt");
+    fs::write(&locked, "content nobody may read")?;
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000))?;
+    if fs::read(&locked).is_ok() {
+        // Running as root: permissions are not enforced, so there is nothing to test.
+        return Ok(());
+    }
+    let state = dir.path().join("state.json");
+    let database = dir.path().join("database.json");
+
+    let assert = fbhash()
+        .arg("index")
+        .arg("--state")
+        .arg(&state)
+        .arg("--database")
+        .arg(&database)
+        .arg(&corpus)
+        .assert();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644))?;
+
+    assert
+        .success()
+        .stderr(contains("Warning: skipping").and(contains("locked.txt")));
+    let database_contents = fs::read_to_string(&database)?;
+    assert!(database_contents.contains("readable.txt"));
+    assert!(!database_contents.contains("locked.txt"));
+    Ok(())
+}

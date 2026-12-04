@@ -96,7 +96,13 @@ fn index_directory(
                         .expect("the receiver lives until indexing is done");
                     Some(document)
                 }
-                Err(_) => None,
+                Err(error) => {
+                    // Skip the file but say so: a silently incomplete index misleads.
+                    pb.suspend(|| {
+                        eprintln!("Warning: skipping {}: {}", file_path.display(), error)
+                    });
+                    None
+                }
             }
         })
         .fold(Vec::new, |mut left, right: Option<Document>| {

@@ -9,19 +9,26 @@
 
 use indicatif::{ProgressBar, ProgressStyle};
 
+/// The on-disk format of the state and database files.
 #[derive(Clone, Debug, Copy)]
 pub enum OutputFormat {
+    /// JSON: the state as one document, the database as one document per line.
     Json,
+    /// bincode with its standard configuration.
     Binary,
 }
 
+/// Settings shared by indexing and querying.
 #[derive(Clone, Debug, Copy)]
 pub struct Configuration {
+    /// The format of the state and database files.
     pub output_format: OutputFormat,
+    /// Hide progress bars and status messages.
     pub quiet: bool,
 }
 
 impl Configuration {
+    /// A configuration with the given format and quietness.
     #[allow(dead_code)]
     pub fn new(output_format: OutputFormat, quiet: bool) -> Configuration {
         Configuration {
@@ -31,6 +38,7 @@ impl Configuration {
     }
 }
 
+/// A progress bar of `size` steps, hidden when `config.quiet` is set.
 pub fn create_progress_bar(size: u64, config: &Configuration) -> ProgressBar {
     if !config.quiet {
         let style = ProgressStyle::default_bar()

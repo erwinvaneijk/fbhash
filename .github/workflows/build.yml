@@ -32,21 +32,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-      - run: rustup toolchain install ${{ matrix.rust == 'msrv' && env.msrv || matrix.rust }} --profile minimal
+      - name: Select the toolchain
+        shell: bash
+        run: |
+          toolchain=${{ matrix.rust == 'msrv' && env.msrv || matrix.rust }}
+          rustup toolchain install "$toolchain" --profile minimal --component clippy,rustfmt
+          rustup default "$toolchain"
       - uses: Swatinem/rust-cache@v2
-      - name: Install cargo-hack
-        uses: nick-fields/retry@v4
-        with:
-          timeout_minutes: 5
-          max_attempts: 5
-          command: cargo install cargo-hack
       - name: Run rustfmt checks
         run: cargo fmt --all --check
       - name: Run clippy checks
-        if: ${{ matrix.os != 'windows-latest' }}
         run: cargo clippy --all-targets --all-features -- -D warnings
       - name: Run tests
-        run: cargo hack test
+        run: cargo test
 
   coverage:
     needs: conventional

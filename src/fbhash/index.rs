@@ -138,6 +138,9 @@ fn index_directory(
     Ok(results)
 }
 
+/// Index every file under `paths` (symlinks to directories are not followed), and
+/// write the collection state to `output_state_file` and the document digests to
+/// `results_file`, in `config.output_format`. Unreadable files are skipped with a warning.
 pub fn index_paths(
     paths: &[&PathBuf],
     output_state_file: &PathBuf,

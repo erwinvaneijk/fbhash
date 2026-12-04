@@ -18,12 +18,14 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
+/// The digests of all 7-byte windows of `file`, in file order.
 pub fn file_to_chunks(file: File) -> Vec<u64> {
     let chunk_iterator = ChunkIterator::new(file);
     let chunks: Vec<u64> = chunk_iterator.into_iter().map(|e| e.digest).collect();
     chunks
 }
 
+/// How often each digest occurs in `doc`, ordered by digest.
 pub fn compute_document_frequencies(doc: &[u64]) -> BTreeMap<&u64, usize> {
     let mut hmf: BTreeMap<&u64, usize> = BTreeMap::new();
     for chunk in doc {
@@ -32,6 +34,8 @@ pub fn compute_document_frequencies(doc: &[u64]) -> BTreeMap<&u64, usize> {
     hmf
 }
 
+/// Read `file_name` into a [`Document`] without a digest, together with how often each
+/// chunk occurs in it.
 pub fn compute_document(file_name: &str) -> io::Result<(Document, HashMap<u64, usize>)> {
     let file = File::open(file_name)?;
     let chunks = file_to_chunks(file);
@@ -51,10 +55,14 @@ pub fn compute_document(file_name: &str) -> io::Result<(Document, HashMap<u64, u
     Ok((doc, file_frequencies))
 }
 
+/// An indexed file. Two documents are equal when their file names are equal.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Document {
+    /// The file name as it was given to the indexer.
     pub file: String,
+    /// The window digests of the file; emptied once the digest is computed.
     pub chunks: Vec<u64>,
+    /// The FbHash digest: `(chunk, score)` pairs ordered by chunk.
     pub digest: Vec<(u64, f64)>,
 }
 
@@ -75,6 +83,8 @@ impl std::hash::Hash for Document {
     }
 }
 
+/// The indexed file names and, per chunk, how many of those files contain it. This is
+/// what the state file stores; chunk scores are computed against it.
 #[derive(Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
 pub struct DocumentCollection {
     files: BTreeSet<String>,
@@ -90,6 +100,7 @@ pub struct DocumentCollection {
 }
 
 impl DocumentCollection {
+    /// An empty collection.
     pub fn new() -> DocumentCollection {
         DocumentCollection {
             files: BTreeSet::new(),
@@ -97,14 +108,17 @@ impl DocumentCollection {
         }
     }
 
+    /// The names of the indexed files.
     pub fn get_files(&self) -> &BTreeSet<String> {
         &self.files
     }
 
+    /// The number of indexed files.
     pub fn number_of_files(&self) -> usize {
         self.files.len()
     }
 
+    /// A deep copy of the collection.
     pub fn copy(&self) -> DocumentCollection {
         DocumentCollection {
             files: self.files.clone(),
@@ -112,6 +126,7 @@ impl DocumentCollection {
         }
     }
 
+    /// Merge `other` into this collection, adding its document frequencies.
     #[allow(dead_code)]
     pub fn extend(&mut self, other: &DocumentCollection) {
         self.files.extend(other.files.iter().cloned());
@@ -123,6 +138,8 @@ impl DocumentCollection {
         }
     }
 
+    /// Index the file `name`. Returns its document (without a digest), or `None` if
+    /// it was already indexed.
     #[allow(dead_code)]
     pub fn add_file(&mut self, name: &str) -> io::Result<Option<Document>> {
         if !self.exists_file(name) {
@@ -138,6 +155,8 @@ impl DocumentCollection {
         }
     }
 
+    /// Count the chunks of one document, given as its chunk `frequencies`, and record
+    /// `names` as indexed. Returns the number of distinct chunks in the collection.
     pub fn update_collection(
         &mut self,
         frequencies: &HashMap<u64, usize>,
@@ -151,10 +170,12 @@ impl DocumentCollection {
         self.collection_digests.len()
     }
 
+    /// Whether `name` is indexed.
     pub fn exists_file(&self, name: &str) -> bool {
         self.files.contains(name)
     }
 
+    /// Read the file `name` and compute its digest against this collection.
     pub fn compute_digest(&self, name: impl AsRef<Path>) -> io::Result<Vec<(u64, f64)>> {
         let file = File::open(name)?;
         let document: Vec<u64> = file_to_chunks(file);
@@ -175,6 +196,8 @@ impl DocumentCollection {
         Some(chunk_weight * document_weight)
     }
 
+    /// The digest of a document given as its window digests: a score for each chunk
+    /// the collection knows, ordered by chunk. Unknown chunks are left out.
     pub fn compute_document_digest(&self, doc: &[u64]) -> Vec<(u64, f64)> {
         // Because hashed_doc gets a BTreeMap, it is in sorted order. And because of that
         // it will also have the same order as the internal state chunks.
@@ -228,6 +251,8 @@ impl PartialOrd for DocumentScore {
     }
 }
 
+/// The `k` documents whose digests are most similar to `doc`, best first, with their
+/// cosine similarity. `progress` advances once per document.
 pub fn ranked_search(
     doc: &[(u64, f64)],
     documents: &[Document],
@@ -250,10 +275,8 @@ pub fn ranked_search(
         .collect::<Vec<_>>()
 }
 
-//
-// Compute the cosine similarity between these two vectors,
-// it is assumed that the index in the vectors is sorted
-//
+/// The cosine similarity of two digests, matching scores by chunk. Returns 0 when
+/// either digest has no weight.
 pub fn cosine_similarity(vec1: &[(u64, f64)], vec2: &[(u64, f64)]) -> f64 {
     let mut coll: BTreeMap<u64, (Option<f64>, Option<f64>)> =
         vec1.iter().map(|(k, v)| (*k, (Some(*v), None))).collect();

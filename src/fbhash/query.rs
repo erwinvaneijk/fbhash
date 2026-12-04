@@ -7,7 +7,6 @@
 // You may obtain a copy of the License at:
 // https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
 
-use bincode::error::DecodeError;
 use hashbrown::HashSet;
 use serde::de::DeserializeOwned;
 use std::cmp::Ordering;
@@ -42,26 +41,13 @@ fn read_database_in_json<R: BufRead>(
     Ok(documents)
 }
 
-/// Decode bincode from `reader`, which holds `encoded_length` bytes. bincode allocates what
-/// a length prefix claims before reading the data, so a corrupt file could ask for
-/// gigabytes. Its limit is a compile-time constant, so pick one that covers 16 times the
-/// input: more than any valid file of that size decodes to.
-fn decode_binary<T: DeserializeOwned, R: Read>(
-    reader: &mut R,
-    encoded_length: u64,
-) -> Result<T, DecodeError> {
-    let config = bincode::config::standard();
-    let budget = encoded_length.saturating_mul(16);
-    if budget <= 1 << 20 {
-        bincode::serde::decode_from_std_read(reader, config.with_limit::<{ 1 << 20 }>())
-    } else if budget <= 1 << 25 {
-        bincode::serde::decode_from_std_read(reader, config.with_limit::<{ 1 << 25 }>())
-    } else if budget <= 1 << 30 {
-        bincode::serde::decode_from_std_read(reader, config.with_limit::<{ 1 << 30 }>())
-    } else {
-        // shortcut: files over 64 MiB decode without a limit; T-25 replaces bincode.
-        bincode::serde::decode_from_std_read(reader, config)
-    }
+/// Decode postcard from `reader`. Decoding from the whole input means a corrupt length
+/// prefix runs into the end of the data, instead of allocating what it claims.
+fn decode_binary<T: DeserializeOwned, R: Read>(reader: &mut R) -> std::io::Result<T> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    postcard::from_bytes(&bytes)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()))
 }
 
 fn read_database_binary<R: BufRead>(
@@ -70,10 +56,7 @@ fn read_database_binary<R: BufRead>(
     config: &Configuration,
 ) -> Result<Vec<Document>, std::io::Error> {
     let progress_bar = create_progress_bar(expected_files as u64, config);
-    let documents: Vec<Document> =
-        decode_binary(&mut progress_bar.wrap_read(file), expected_files as u64).map_err(
-            |error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()),
-        )?;
+    let documents: Vec<Document> = decode_binary(&mut progress_bar.wrap_read(file))?;
     progress_bar.finish_and_clear();
     Ok(documents)
 }
@@ -110,17 +93,15 @@ pub fn open_state_and_database(
     progress_bar.println(format!("Reading state from path: {}", state_path.display()));
     let document_collection: DocumentCollection = match config.output_format {
         OutputFormat::Json => serde_json::from_reader(&mut progress_bar.wrap_read(state_file))?,
-        OutputFormat::Binary => {
-            match decode_binary(&mut progress_bar.wrap_read(state_file), state_length) {
-                Ok(collection) => collection,
-                Err(_) => {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidData,
-                        "Failed to read state file",
-                    ))
-                }
+        OutputFormat::Binary => match decode_binary(&mut progress_bar.wrap_read(state_file)) {
+            Ok(collection) => collection,
+            Err(_) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Failed to read state file",
+                ))
             }
-        }
+        },
     };
 
     progress_bar.println(format!(
@@ -228,14 +209,13 @@ mod tests {
 
     #[test]
     fn test_binary_length_prefix_beyond_the_input_fails_without_allocating() {
-        // One file name, whose varint length prefix (253: a u64 follows) claims 1 TiB.
-        let mut state: Vec<u8> = vec![1, 253];
-        state.extend_from_slice(&(1u64 << 40).to_le_bytes());
+        // One file name, whose varint length prefix claims 1 TiB.
+        let state: Vec<u8> = vec![1, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20];
 
-        let result: Result<DocumentCollection, DecodeError> =
-            decode_binary(&mut state.as_slice(), state.len() as u64);
+        let result: std::io::Result<DocumentCollection> = decode_binary(&mut state.as_slice());
 
-        assert!(matches!(result, Err(DecodeError::LimitExceeded)));
+        let error = result.expect_err("the length prefix exceeds the input");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     }
 
     #[test]

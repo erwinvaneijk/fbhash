@@ -7,7 +7,7 @@
 // You may obtain a copy of the License at:
 // https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
 
-//! Arbitrary bytes as a state or a database file, in JSON or bincode, through the real
+//! Arbitrary bytes as a state or a database file, in JSON or postcard, through the real
 //! reader: it may return any error, but must not panic or exhaust memory.
 
 #![no_main]

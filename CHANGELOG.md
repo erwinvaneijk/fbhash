@@ -11,6 +11,11 @@ database files from earlier versions give wrong scores: re-index.
 
 Indexing writes its output buffered again, which makes it much faster.
 
+The `--binary` format is now [postcard](https://docs.rs/postcard) instead of the
+unmaintained bincode. Binary state and database files from earlier versions no longer
+load: re-index. A corrupt binary file can no longer make fbhash allocate more memory
+than the file's size.
+
 Version 0.1.6
 -------------
 

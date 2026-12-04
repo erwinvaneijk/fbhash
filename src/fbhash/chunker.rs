@@ -87,20 +87,20 @@ impl Default for ChunkContent {
     }
 }
 
-/// Iterates over the digests of every 7-byte window of a file, in order.
-/// A file shorter than 7 bytes yields nothing.
+/// Iterates over the digests of every 7-byte window of a file (or any other reader), in
+/// order. Input shorter than 7 bytes yields nothing.
 #[derive(Debug)]
-pub struct ChunkIterator {
-    file: File,
+pub struct ChunkIterator<R = File> {
+    file: R,
     chunk_content: ChunkContent,
     // The option is None when not yet completed
     last_chunk: Option<Chunk>,
 }
 
-impl ChunkIterator {
+impl<R: Read> ChunkIterator<R> {
     /// Iterate over the windows of `file`, read from its current position.
     #[allow(dead_code)]
-    pub fn new(file: File) -> ChunkIterator {
+    pub fn new(file: R) -> ChunkIterator<R> {
         ChunkIterator {
             file,
             chunk_content: ChunkContent::new(),
@@ -109,7 +109,7 @@ impl ChunkIterator {
     }
 }
 
-impl Iterator for ChunkIterator {
+impl<R: Read> Iterator for ChunkIterator<R> {
     type Item = Chunk;
 
     fn next(&mut self) -> Option<Chunk> {

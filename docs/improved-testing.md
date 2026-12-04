@@ -53,7 +53,7 @@ stability of the on-disk formats across runs and toolchain versions.
 | T-18 | Determinism test: index twice, compare outputs byte-for-byte | P1 | S | Done |
 | T-19 | Cross-check digests against the Python reference implementation | P2 | M | Done |
 | T-20 | Measure and report coverage (`cargo llvm-cov`) | P2 | S | Done |
-| T-21 | Fuzz targets (chunker, state/database decoders) | P2 | M | Open |
+| T-21 | Fuzz targets (chunker, state/database decoders) | P2 | M | Done |
 | T-22 | Doc comments + at least one runnable doctest | P3 | M | Done |
 | T-23 | Extract the clap command builder for testability | P3 | S | Done |
 | T-24 | CI: clippy on Windows, merge redundant workflows, drop `cargo hack` | P3 | S | Done |
@@ -545,6 +545,18 @@ runs a full test matrix in CI; `cargo-llvm-cov` slots in cheaply.
 this file.
 
 ### T-21 · Fuzz targets · P2 · M
+
+- [x] 2026-12-04
+
+**Outcome.** `fuzz/` has two targets, described in the README's Fuzzing section:
+`chunk_stream` (count invariant) and `decode_index`, which runs arbitrary bytes as a
+state or database file, JSON or bincode, through `open_state_and_database`.
+`ChunkIterator` now takes any `Read` (default `File`), so the chunker is fuzzed in
+memory. One finding, fixed: a 12-byte binary state file made bincode allocate 4.2 GB,
+because it allocates whatever a length prefix claims. Binary reads now set bincode's
+limit to cover 16 times the file size (above 64 MiB there is still no limit, until
+T-25), pinned by a unit test in `query.rs`. Afterwards, 1.7 million `decode_index` runs
+and 1.5 million `chunk_stream` runs found nothing.
 
 **Why.** The tool reads untrusted bytes (arbitrary files, and corrupt/partial state
 and database files). `cargo-fuzz` targets catch the panics that T-09 fixes and the

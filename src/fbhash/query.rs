@@ -7,12 +7,14 @@
 // You may obtain a copy of the License at:
 // https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
 
-use bincode::config;
+use bincode::error::DecodeError;
 use hashbrown::HashSet;
+use serde::de::DeserializeOwned;
 use std::cmp::Ordering;
 use std::fs::File;
 use std::io::BufRead;
 use std::io::BufReader;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::fbhash::similarities::*;
@@ -40,15 +42,36 @@ fn read_database_in_json<R: BufRead>(
     Ok(documents)
 }
 
+/// Decode bincode from `reader`, which holds `encoded_length` bytes. bincode allocates what
+/// a length prefix claims before reading the data, so a corrupt file could ask for
+/// gigabytes. Its limit is a compile-time constant, so pick one that covers 16 times the
+/// input: more than any valid file of that size decodes to.
+fn decode_binary<T: DeserializeOwned, R: Read>(
+    reader: &mut R,
+    encoded_length: u64,
+) -> Result<T, DecodeError> {
+    let config = bincode::config::standard();
+    let budget = encoded_length.saturating_mul(16);
+    if budget <= 1 << 20 {
+        bincode::serde::decode_from_std_read(reader, config.with_limit::<{ 1 << 20 }>())
+    } else if budget <= 1 << 25 {
+        bincode::serde::decode_from_std_read(reader, config.with_limit::<{ 1 << 25 }>())
+    } else if budget <= 1 << 30 {
+        bincode::serde::decode_from_std_read(reader, config.with_limit::<{ 1 << 30 }>())
+    } else {
+        // shortcut: files over 64 MiB decode without a limit; T-25 replaces bincode.
+        bincode::serde::decode_from_std_read(reader, config)
+    }
+}
+
 fn read_database_binary<R: BufRead>(
     file: &mut R,
     expected_files: usize,
     config: &Configuration,
 ) -> Result<Vec<Document>, std::io::Error> {
     let progress_bar = create_progress_bar(expected_files as u64, config);
-    let config: config::Configuration = bincode::config::standard();
     let documents: Vec<Document> =
-        bincode::serde::decode_from_std_read(&mut progress_bar.wrap_read(file), config).map_err(
+        decode_binary(&mut progress_bar.wrap_read(file), expected_files as u64).map_err(
             |error| std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()),
         )?;
     progress_bar.finish_and_clear();
@@ -82,16 +105,13 @@ pub fn open_state_and_database(
     config: &Configuration,
 ) -> Result<(DocumentCollection, Vec<Document>), std::io::Error> {
     let state_file = open_naming_path(state_path)?;
-    let progress_bar = create_progress_bar(state_file.metadata()?.len(), config);
+    let state_length = state_file.metadata()?.len();
+    let progress_bar = create_progress_bar(state_length, config);
     progress_bar.println(format!("Reading state from path: {}", state_path.display()));
     let document_collection: DocumentCollection = match config.output_format {
         OutputFormat::Json => serde_json::from_reader(&mut progress_bar.wrap_read(state_file))?,
         OutputFormat::Binary => {
-            let config: config::Configuration = bincode::config::standard();
-            match bincode::serde::decode_from_std_read(
-                &mut progress_bar.wrap_read(state_file),
-                config,
-            ) {
+            match decode_binary(&mut progress_bar.wrap_read(state_file), state_length) {
                 Ok(collection) => collection,
                 Err(_) => {
                     return Err(std::io::Error::new(
@@ -204,6 +224,18 @@ mod tests {
             doc.digest[0].1,
             epsilon = 0.000001
         ));
+    }
+
+    #[test]
+    fn test_binary_length_prefix_beyond_the_input_fails_without_allocating() {
+        // One file name, whose varint length prefix (253: a u64 follows) claims 1 TiB.
+        let mut state: Vec<u8> = vec![1, 253];
+        state.extend_from_slice(&(1u64 << 40).to_le_bytes());
+
+        let result: Result<DocumentCollection, DecodeError> =
+            decode_binary(&mut state.as_slice(), state.len() as u64);
+
+        assert!(matches!(result, Err(DecodeError::LimitExceeded)));
     }
 
     #[test]

@@ -44,9 +44,9 @@ stability of the on-disk formats across runs and toolchain versions.
 | T-09 | Error paths: replace panicking `unwrap()`/`panic!` with proper errors | P1 | M | Done |
 | T-10 | Behavioral test: near-duplicate detection on realistic text | P1 | M | Done |
 | T-11 | Indexing many files, nested dirs, direct files, symlinks | P2 | M | Open |
-| T-12 | Negative file access: unreadable file vs. unreadable directory | P2 | S | Open |
+| T-12 | Negative file access: unreadable file vs. unreadable directory | P2 | S | Done |
 | T-13 | CLI error-path and argument tests | P2 | M | Done |
-| T-14 | Re-indexing / overwrite and multiple path arguments | P2 | S | Open |
+| T-14 | Re-indexing / overwrite and multiple path arguments | P2 | S | Done |
 | T-15 | Make CLI assertions robust (no `Debug`-format string matching, de-dup Windows blocks) | P2 | S | Done |
 | T-16 | `-n` edge values and default | P3 | S | Done |
 | T-17 | Golden-file regression tests for state/database formats | P1 | M | Done |
@@ -335,6 +335,8 @@ declared policy).
 
 ### T-12 · Negative file access · P2 · S
 
+- [x] 2026-12-04
+
 **Why.** Unreadable files are *silently skipped* during indexing
 (`compute_document` `Err` → `None`, `src/fbhash/index.rs:93-100`) — no warning is
 printed. Unreadable *subdirectories* currently panic (see T-09). Both behaviors are
@@ -368,6 +370,8 @@ test that matches the `Cargo.toml` version (and fix the hardcode).
 **Done when.** Each listed CLI failure mode has a passing test.
 
 ### T-14 · Re-indexing / overwrite and multiple path arguments · P2 · S
+
+- [x] 2026-12-04
 
 **Why.** `index_paths` always builds a fresh `DocumentCollection` and overwrites the
 state/database files. That "re-index replaces everything" semantics is unpinned, as

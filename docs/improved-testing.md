@@ -43,7 +43,7 @@ stability of the on-disk formats across runs and toolchain versions.
 | T-08 | Split crate into lib + bin | P2 | M | Done |
 | T-09 | Error paths: replace panicking `unwrap()`/`panic!` with proper errors | P1 | M | Done |
 | T-10 | Behavioral test: near-duplicate detection on realistic text | P1 | M | Done |
-| T-11 | Indexing many files, nested dirs, direct files, symlinks | P2 | M | Open |
+| T-11 | Indexing many files, nested dirs, direct files, symlinks | P2 | M | Done |
 | T-12 | Negative file access: unreadable file vs. unreadable directory | P2 | S | Done |
 | T-13 | CLI error-path and argument tests | P2 | M | Done |
 | T-14 | Re-indexing / overwrite and multiple path arguments | P2 | S | Done |
@@ -314,6 +314,8 @@ Index all three, query with `edited.txt`, assert `edited`→`orig` similarity > 
 deliberately break the ranking order.
 
 ### T-11 · Indexing many files, nested dirs, direct files, symlinks · P2 · M
+
+- [x] 2026-12-04
 
 **Why.** The parallel path (`rayon` + `mpsc` channel in
 `index_directory`, `src/fbhash/index.rs:78-131`) is only exercised with 3 flat files.

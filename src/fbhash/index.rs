@@ -48,9 +48,7 @@ fn get_files_from_dir(start_path: &PathBuf) -> io::Result<Vec<PathBuf>> {
 // Write the results to a binary file.
 fn write_database_state_binary(results: &[Document], results_file: &PathBuf) -> io::Result<()> {
     let mut output = BufWriter::new(File::create(results_file)?);
-    let config: bincode::config::Configuration = bincode::config::standard();
-    bincode::serde::encode_into_std_write(results, &mut output, config)
-        .map_err(io::Error::other)?;
+    postcard::to_io(results, &mut output).map_err(io::Error::other)?;
     output.flush()
 }
 
@@ -175,9 +173,7 @@ pub fn index_paths(
     match config.output_format {
         OutputFormat::Json => serde_json::to_writer_pretty(&mut state_output, doc_ref)?,
         OutputFormat::Binary => {
-            let config: bincode::config::Configuration = bincode::config::standard();
-            bincode::serde::encode_into_std_write(doc_ref, &mut state_output, config)
-                .map_err(io::Error::other)?;
+            postcard::to_io(doc_ref, &mut state_output).map_err(io::Error::other)?;
         }
     }
     state_output.flush()?;

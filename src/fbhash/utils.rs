@@ -14,7 +14,7 @@ use indicatif::{ProgressBar, ProgressStyle};
 pub enum OutputFormat {
     /// JSON: the state as one document, the database as one document per line.
     Json,
-    /// bincode with its standard configuration.
+    /// [postcard](https://docs.rs/postcard), a compact binary encoding.
     Binary,
 }
 

@@ -57,7 +57,7 @@ stability of the on-disk formats across runs and toolchain versions.
 | T-22 | Doc comments + at least one runnable doctest | P3 | M | Done |
 | T-23 | Extract the clap command builder for testability | P3 | S | Done |
 | T-24 | CI: clippy on Windows, merge redundant workflows, drop `cargo hack` | P3 | S | Done |
-| T-25 | Replace unmaintained `bincode` (RUSTSEC-2025-0141) | P2 | M | Open |
+| T-25 | Replace unmaintained `bincode` (RUSTSEC-2025-0141) | P2 | M | Done |
 
 Suggested first pass (quick, high value): T-01, T-02, T-03, T-04, T-18, T-07.
 
@@ -641,7 +641,15 @@ test step does not require `cargo install`.
 
 ### T-25 · Replace unmaintained `bincode` · P2 · M
 
-- [ ]
+- [x] 2026-12-04
+
+**Outcome.** Replaced by `postcard`: it has a stable, specified wire format and decodes
+from a slice, so a length prefix is checked against the bytes that are really there.
+That removes T-21's size-based bincode limits, including their gap above 64 MiB.
+postcard 1.2 needs Rust 1.88, so `Cargo.toml` pins `~1.1.3`, which writes the same
+format. The binary reader now loads the whole file before decoding. The binary goldens
+are regenerated, the `deny.toml` ignore is gone and cargo-deny passes, and 1.5 million
+`decode_index` fuzz runs found nothing.
 
 **Why.** `bincode` 2.0.1, used for the `--binary` state and database files
 (`src/fbhash/index.rs`, `src/fbhash/query.rs`), is flagged unmaintained

@@ -2,7 +2,8 @@
 
 Review of the test suite as of 2026-12-03 (commit `b993a67`). Each item has a stable
 ID, a priority and an effort estimate, so you can reorder, split or drop items as you
-work through it. Tick the checkbox (and add a date) when an item is done.
+work through it. Tick the checkbox (and add a date) when an item is done, and set its
+Status in the summary to Done.
 
 ## How to use this document
 
@@ -30,33 +31,33 @@ stability of the on-disk formats across runs and toolchain versions.
 
 ## Summary
 
-| ID | Item | Priority | Effort |
-| --- | --- | --- | --- |
-| T-01 | Remove litmus tests | P3 | S |
-| T-02 | Replace 506-token `serde_test` block with round-trip tests | P1 | S |
-| T-03 | `cosine_similarity` edge cases (includes a dead branch / suspected bug) | P1 | S |
-| T-04 | Chunker edge-case sizes and byte alphabet | P1 | S |
-| T-05 | Property-based test: rolling hash vs. naive recomputation | P1 | M |
-| T-06 | Pin numeric semantics with explicit unit tests (IDF `N`, equality bugs) | P1 | M |
-| T-07 | Self-contained fixtures (generate in tempdir, drop CWD-relative paths) | P2 | S |
-| T-08 | Split crate into lib + bin | P2 | M |
-| T-09 | Error paths: replace panicking `unwrap()`/`panic!` with proper errors | P1 | M |
-| T-10 | Behavioral test: near-duplicate detection on realistic text | P1 | M |
-| T-11 | Indexing many files, nested dirs, direct files, symlinks | P2 | M |
-| T-12 | Negative file access: unreadable file vs. unreadable directory | P2 | S |
-| T-13 | CLI error-path and argument tests | P2 | M |
-| T-14 | Re-indexing / overwrite and multiple path arguments | P2 | S |
-| T-15 | Make CLI assertions robust (no `Debug`-format string matching, de-dup Windows blocks) | P2 | S |
-| T-16 | `-n` edge values and default | P3 | S |
-| T-17 | Golden-file regression tests for state/database formats | P1 | M |
-| T-18 | Determinism test: index twice, compare outputs byte-for-byte | P1 | S |
-| T-19 | Cross-check digests against the Python reference implementation | P2 | M |
-| T-20 | Measure and report coverage (`cargo llvm-cov`) | P2 | S |
-| T-21 | Fuzz targets (chunker, state/database decoders) | P2 | M |
-| T-22 | Doc comments + at least one runnable doctest | P3 | M |
-| T-23 | Extract the clap command builder for testability | P3 | S |
-| T-24 | CI: clippy on Windows, merge redundant workflows, drop `cargo hack` | P3 | S |
-| T-25 | Replace unmaintained `bincode` (RUSTSEC-2025-0141) | P2 | M |
+| ID | Item | Priority | Effort | Status |
+| --- | --- | --- | --- | --- |
+| T-01 | Remove litmus tests | P3 | S | Done |
+| T-02 | Replace 506-token `serde_test` block with round-trip tests | P1 | S | Done |
+| T-03 | `cosine_similarity` edge cases (includes a dead branch / suspected bug) | P1 | S | Done |
+| T-04 | Chunker edge-case sizes and byte alphabet | P1 | S | Done |
+| T-05 | Property-based test: rolling hash vs. naive recomputation | P1 | M | Open |
+| T-06 | Pin numeric semantics with explicit unit tests (IDF `N`, equality bugs) | P1 | M | Done |
+| T-07 | Self-contained fixtures (generate in tempdir, drop CWD-relative paths) | P2 | S | Done |
+| T-08 | Split crate into lib + bin | P2 | M | Done |
+| T-09 | Error paths: replace panicking `unwrap()`/`panic!` with proper errors | P1 | M | Done |
+| T-10 | Behavioral test: near-duplicate detection on realistic text | P1 | M | Done |
+| T-11 | Indexing many files, nested dirs, direct files, symlinks | P2 | M | Open |
+| T-12 | Negative file access: unreadable file vs. unreadable directory | P2 | S | Open |
+| T-13 | CLI error-path and argument tests | P2 | M | Done |
+| T-14 | Re-indexing / overwrite and multiple path arguments | P2 | S | Open |
+| T-15 | Make CLI assertions robust (no `Debug`-format string matching, de-dup Windows blocks) | P2 | S | Done |
+| T-16 | `-n` edge values and default | P3 | S | Done |
+| T-17 | Golden-file regression tests for state/database formats | P1 | M | Done |
+| T-18 | Determinism test: index twice, compare outputs byte-for-byte | P1 | S | Done |
+| T-19 | Cross-check digests against the Python reference implementation | P2 | M | Open |
+| T-20 | Measure and report coverage (`cargo llvm-cov`) | P2 | S | Open |
+| T-21 | Fuzz targets (chunker, state/database decoders) | P2 | M | Open |
+| T-22 | Doc comments + at least one runnable doctest | P3 | M | Open |
+| T-23 | Extract the clap command builder for testability | P3 | S | Open |
+| T-24 | CI: clippy on Windows, merge redundant workflows, drop `cargo hack` | P3 | S | Open |
+| T-25 | Replace unmaintained `bincode` (RUSTSEC-2025-0141) | P2 | M | Open |
 
 Suggested first pass (quick, high value): T-01, T-02, T-03, T-04, T-18, T-07.
 

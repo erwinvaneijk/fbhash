@@ -1,8 +1,10 @@
 ChangeLog
 =========
 
-Unreleased
-----------
+Version 0.2.0
+-------------
+
+Indexes from earlier versions must be rebuilt: scores and the binary format changed.
 
 Chunk weights now follow the FbHash paper: `(1 + log10 f) * log10(N / df)`, with N
 the number of indexed documents and df the number of documents containing the chunk.
@@ -15,6 +17,10 @@ The `--binary` format is now [postcard](https://docs.rs/postcard) instead of the
 unmaintained bincode. Binary state and database files from earlier versions no longer
 load: re-index. A corrupt binary file can no longer make fbhash allocate more memory
 than the file's size.
+
+Bad input gives an error that names the file instead of a panic. Unreadable files are
+skipped during indexing with a warning. `-n` may be given only once, and `--version`
+reports the crate version.
 
 Version 0.1.6
 -------------

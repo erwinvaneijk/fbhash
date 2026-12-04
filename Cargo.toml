@@ -1,6 +1,6 @@
 [package]
 name = "fbhash"
-version = "0.1.6"
+version = "0.2.0"
 authors = ["Erwin van Eijk <235739+erwinvaneijk@users.noreply.github.com>"]
 edition = "2018"
 homepage = "https://github.com/erwinvaneijk/fbhash"

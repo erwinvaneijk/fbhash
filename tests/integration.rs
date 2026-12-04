@@ -85,7 +85,7 @@ fn test_query_output_format() -> TestResult {
         .assert()
         .success()
         .stdout(expected_query_output(&[
-            ("0.9999999999999999", "testfile-yes.bin"),
+            ("0.9999999999999998", "testfile-yes.bin"),
             ("0", "testfile-zero.bin"),
             ("0", "testfile-zero-length"),
         ]));

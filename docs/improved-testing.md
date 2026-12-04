@@ -51,7 +51,7 @@ stability of the on-disk formats across runs and toolchain versions.
 | T-16 | `-n` edge values and default | P3 | S | Done |
 | T-17 | Golden-file regression tests for state/database formats | P1 | M | Done |
 | T-18 | Determinism test: index twice, compare outputs byte-for-byte | P1 | S | Done |
-| T-19 | Cross-check digests against the Python reference implementation | P2 | M | Open |
+| T-19 | Cross-check digests against the Python reference implementation | P2 | M | Done |
 | T-20 | Measure and report coverage (`cargo llvm-cov`) | P2 | S | Open |
 | T-21 | Fuzz targets (chunker, state/database decoders) | P2 | M | Open |
 | T-22 | Doc comments + at least one runnable doctest | P3 | M | Open |
@@ -191,7 +191,7 @@ a deliberate mutation of `rehash_digest` (e.g. wrong modulus use) fails it.
 **Outcome.** `DocumentCollection` now derives `PartialEq`/`Eq`, which replaces the
 `zip`-based impl described below. The weighting and `Document`'s file-only equality are
 pinned by tests as they are; whether to make the weighting match the paper is
-deferred to T-19.
+deferred to T-19. (T-19 then switched the weighting to the paper's definition.)
 
 **Why.**
 1. `compute_chunk_weight` (`src/fbhash/similarities.rs:170-191`) uses
@@ -469,6 +469,22 @@ filesystems or platforms. No test checks any of this.
 CI OSes.
 
 ### T-19 · Cross-check digests against the reference implementation · P2 · M
+
+- [x] 2026-12-04
+
+**Outcome.** The Python reference is not a usable oracle for whole files: it only runs
+a demo on random strings, its `rollHash` never resets its accumulator (so only the
+first window's digest is right), its idf is `log10((N/df)^2)` with `df` = total
+occurrences, and its similarity compares vectors by position. Its first-window
+digests match ours exactly; three of them are pinned in `chunker.rs`
+(`test_window_digests_match_the_python_reference`). The reference has no licence, so
+only its outputs are recorded, not its code. The weighting now follows the paper:
+`(1 + log10 f) * log10(N / df)` with `N` = indexed documents and `df` = documents
+containing the chunk, so weights are never negative. Every score changed; the goldens
+and tests were updated, and `tests/near_duplicate.rs` adds 20 filler documents because
+idf is meaningless in a 3-document index. Found on the way: PR 33 made state and
+database writes unbuffered (indexing 23 files took 5.4 s); they are buffered again
+(0.5 s).
 
 **Why.** The rolling hash, chunk weights and IDF values are only validated against
 themselves. One shared constant mistake (base `A`, modulus, `log10` vs `ln`, the `N`

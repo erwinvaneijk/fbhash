@@ -272,3 +272,117 @@ fn test_indexing_several_paths_at_once_includes_all_files() -> std::io::Result<(
     );
     Ok(())
 }
+
+/// `length` deterministic pseudo-random bytes for `seed` (xorshift64), so test files
+/// differ from each other without a random-number dependency.
+fn pseudo_random_bytes(seed: u64, length: usize) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(6364136223846793005) | 1;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+#[test]
+fn test_many_nested_files_are_indexed_completely_and_reproducibly() -> std::io::Result<()> {
+    let dir = tempdir()?;
+    let tree = dir.path().join("tree");
+    for index in 0..100_u64 {
+        let folder = tree
+            .join(format!("level-{}", index % 4))
+            .join(format!("sub-{}", index % 3));
+        std::fs::create_dir_all(&folder)?;
+        let file = folder.join(format!("file-{:03}.bin", index));
+        std::fs::write(file, pseudo_random_bytes(index, 256))?;
+    }
+    let config = Configuration::new(OutputFormat::Json, true);
+
+    // Index several times: a race in the parallel indexing would show up as a
+    // difference between runs.
+    let mut outputs = Vec::new();
+    for run in 0..3 {
+        let state = dir.path().join(format!("state-{}.json", run));
+        let database = dir.path().join(format!("database-{}.json", run));
+        index_paths(&[&tree], &state, &database, &config)?;
+        outputs.push((std::fs::read(&state)?, std::fs::read(&database)?));
+    }
+    for (run, output) in outputs.iter().enumerate().skip(1) {
+        assert!(*output == outputs[0], "run {} differs from run 0", run);
+    }
+
+    let (collection, documents) = open_state_and_database(
+        &dir.path().join("state-0.json"),
+        &dir.path().join("database-0.json"),
+        &config,
+    )?;
+    assert_eq!(collection.number_of_files(), 100);
+    assert_eq!(documents.len(), 100);
+    for document in &documents {
+        let query = collection.compute_digest(&document.file)?;
+        let best = ranked_search(&query, &documents, 1, &ProgressBar::hidden());
+        assert_eq!(best[0].1.file, document.file);
+        assert!(
+            (best[0].0 - 1.0).abs() < 1e-9,
+            "{}: {}",
+            document.file,
+            best[0].0
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn test_indexing_a_file_path_directly_indexes_only_that_file() -> std::io::Result<()> {
+    let dir = tempdir()?;
+    let folder = corpus(dir.path(), "folder", &["only.txt", "other.txt"])?;
+    let state = dir.path().join("state.json");
+    let database = dir.path().join("database.json");
+
+    index_paths(
+        &[&folder.join("only.txt")],
+        &state,
+        &database,
+        &Configuration::new(OutputFormat::Json, true),
+    )?;
+
+    let expected = vec![String::from("only.txt")];
+    assert_eq!(
+        indexed_names(&state, &database)?,
+        (expected.clone(), expected)
+    );
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn test_file_symlinks_are_indexed_and_directory_symlinks_are_not_followed() -> std::io::Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir()?;
+    let target = corpus(dir.path(), "target", &["real.txt"])?;
+    let linked_directory = corpus(dir.path(), "linked-directory", &["hidden.txt"])?;
+    let tree = corpus(dir.path(), "tree", &["plain.txt"])?;
+    symlink(target.join("real.txt"), tree.join("file-link.txt"))?;
+    symlink(&linked_directory, tree.join("directory-link"))?;
+    let state = dir.path().join("state.json");
+    let database = dir.path().join("database.json");
+
+    index_paths(
+        &[&tree],
+        &state,
+        &database,
+        &Configuration::new(OutputFormat::Json, true),
+    )?;
+
+    // The file link is stored under its own path; nothing behind the directory link.
+    let expected = vec![String::from("file-link.txt"), String::from("plain.txt")];
+    assert_eq!(
+        indexed_names(&state, &database)?,
+        (expected.clone(), expected)
+    );
+    Ok(())
+}

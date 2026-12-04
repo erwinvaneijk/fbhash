@@ -1,0 +1,29 @@
+[package]
+name = "fbhash-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2018"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tempfile = "3.27.0"
+
+[dependencies.fbhash]
+path = ".."
+
+[[bin]]
+name = "chunk_stream"
+path = "fuzz_targets/chunk_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decode_index"
+path = "fuzz_targets/decode_index.rs"
+test = false
+doc = false
+bench = false

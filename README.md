@@ -112,4 +112,20 @@ Also, to get help on all available options:
 fbhash help
 ```
 
+## Fuzzing
+
+The `fuzz/` directory holds two [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz)
+targets, which need a nightly toolchain:
+
+- `chunk_stream` feeds arbitrary bytes through the chunker and checks that it yields one
+  digest per 7-byte window.
+- `decode_index` feeds arbitrary bytes to the state and database reader, in JSON and in
+  binary format; it may fail, but must not panic or exhaust memory.
+
+``` sh
+cargo install cargo-fuzz
+cd fuzz
+cargo +nightly fuzz run decode_index -- -max_total_time=300
+```
+
 [1] FbHash: A New Similarity Hashing Scheme for Digital Forensics, Donghoon Chang, Mohona Ghosh, Somitra Kumar Sanadhya, Monika, Singh, and Douglas R. White.

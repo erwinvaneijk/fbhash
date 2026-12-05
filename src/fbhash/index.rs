@@ -71,14 +71,14 @@ fn count_document_frequencies<'a>(
     let indexed_files: Vec<&PathBuf> = files
         .par_iter()
         .filter(|file_path| {
-            let frequencies = File::open(file_path).map(file_frequencies);
+            let chunks = File::open(file_path).map(file_chunks);
             progress_bar.inc(1);
-            match frequencies {
-                Ok(frequencies) => {
+            match chunks {
+                Ok(chunks) => {
                     let mut state = state
                         .lock()
                         .expect("no thread panics while holding the collection");
-                    state.pending_chunks.extend(frequencies.keys());
+                    state.pending_chunks.extend(chunks);
                     state
                         .pending_names
                         .push(file_path.to_string_lossy().into_owned());

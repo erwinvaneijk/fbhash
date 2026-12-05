@@ -8,7 +8,7 @@
 // https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
 
 use crate::fbhash::chunker::ChunkIterator;
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use indicatif::ProgressBar;
 use ordered_float::OrderedFloat;
 use serde::de::{Error as _, MapAccess, Visitor};
@@ -26,6 +26,14 @@ pub fn file_to_chunks(file: File) -> Vec<u64> {
     let chunk_iterator = ChunkIterator::new(BufReader::new(file));
     let chunks: Vec<u64> = chunk_iterator.into_iter().map(|e| e.digest).collect();
     chunks
+}
+
+/// The distinct window digests of `file`, collected while reading. Half the memory of
+/// [`file_frequencies`] for when only presence matters, as for document frequencies.
+pub fn file_chunks(file: File) -> HashSet<u64> {
+    ChunkIterator::new(BufReader::new(file))
+        .map(|chunk| chunk.digest)
+        .collect()
 }
 
 /// How often each window digest occurs in `file`, counted while reading, so memory grows
@@ -689,9 +697,14 @@ mod tests {
             collection.compute_frequencies_digest(&frequencies),
             collection.compute_document_digest(&chunks)
         );
+        let frequencies = file_frequencies(File::open(fixtures.path(YES_FILE))?);
         assert_eq!(
-            file_frequencies(File::open(fixtures.path(YES_FILE))?),
+            frequencies,
             compute_file_frequencies(File::open(fixtures.path(YES_FILE))?)
+        );
+        assert_eq!(
+            file_chunks(File::open(fixtures.path(YES_FILE))?),
+            frequencies.keys().copied().collect::<HashSet<u64>>()
         );
         Ok(())
     }

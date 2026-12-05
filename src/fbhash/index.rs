@@ -41,6 +41,25 @@ fn get_files_from_dir(start_path: &PathBuf) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+// Pending chunks are merged into the collection once they reach a quarter of its size (plus
+// this floor), so merging stays cheap per document and the batch stays small next to it.
+const MIN_MERGE_BATCH: usize = 1 << 22;
+
+#[derive(Default)]
+struct PassOneState {
+    collection: DocumentCollection,
+    pending_chunks: Vec<u64>,
+    pending_names: Vec<String>,
+}
+
+impl PassOneState {
+    fn merge_pending(&mut self) {
+        self.collection
+            .add_documents(&mut self.pending_chunks, &self.pending_names);
+        self.pending_names.clear();
+    }
+}
+
 // Count, for each chunk, how many of `files` contain it. Returns the collection and the
 // files that could be read, in the order of `files`; the others are skipped with a warning.
 fn count_document_frequencies<'a>(
@@ -48,7 +67,7 @@ fn count_document_frequencies<'a>(
     config: &Configuration,
 ) -> (DocumentCollection, Vec<&'a PathBuf>) {
     let progress_bar = create_progress_bar(files.len() as u64, config);
-    let collection = Mutex::new(DocumentCollection::new());
+    let state = Mutex::new(PassOneState::default());
     let indexed_files: Vec<&PathBuf> = files
         .par_iter()
         .filter(|file_path| {
@@ -56,13 +75,18 @@ fn count_document_frequencies<'a>(
             progress_bar.inc(1);
             match frequencies {
                 Ok(frequencies) => {
-                    collection
+                    let mut state = state
                         .lock()
-                        .expect("no thread panics while holding the collection")
-                        .update_collection(
-                            &frequencies,
-                            &[file_path.to_string_lossy().into_owned()],
-                        );
+                        .expect("no thread panics while holding the collection");
+                    state.pending_chunks.extend(frequencies.keys());
+                    state
+                        .pending_names
+                        .push(file_path.to_string_lossy().into_owned());
+                    if state.pending_chunks.len()
+                        >= state.collection.number_of_chunks() / 4 + MIN_MERGE_BATCH
+                    {
+                        state.merge_pending();
+                    }
                     true
                 }
                 Err(error) => {
@@ -76,10 +100,11 @@ fn count_document_frequencies<'a>(
         })
         .collect();
     progress_bar.finish_and_clear();
-    let collection = collection
+    let mut state = state
         .into_inner()
         .expect("no thread panics while holding the collection");
-    (collection, indexed_files)
+    state.merge_pending();
+    (state.collection, indexed_files)
 }
 
 fn compute_indexed_document(

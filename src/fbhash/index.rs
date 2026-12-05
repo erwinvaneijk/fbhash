@@ -8,18 +8,14 @@
 // https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
 
 use console::style;
-use hashbrown::HashMap;
-use std::cell::RefCell;
 use std::fs::File;
 use std::io;
 use std::io::prelude::*;
 use std::io::BufWriter;
-use std::sync::mpsc;
-use std::sync::mpsc::{Receiver, Sender};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use indicatif::{ProgressBar, ProgressIterator};
 use rayon::prelude::*;
-use std::path::PathBuf;
 use walkdir::WalkDir;
 
 use crate::fbhash::similarities::*;
@@ -45,169 +41,187 @@ fn get_files_from_dir(start_path: &PathBuf) -> io::Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-// Write the results to a binary file.
-fn write_database_state_binary(results: &[Document], results_file: &PathBuf) -> io::Result<()> {
-    let mut output = BufWriter::new(File::create(results_file)?);
-    postcard::to_io(results, &mut output).map_err(io::Error::other)?;
-    output.flush()
+// Pending chunks are merged into the collection once they reach a quarter of its size (plus
+// this floor), so merging stays cheap per document and the batch stays small next to it.
+const MIN_MERGE_BATCH: usize = 1 << 22;
+
+#[derive(Default)]
+struct PassOneState {
+    collection: DocumentCollection,
+    pending_chunks: Vec<u64>,
+    pending_names: Vec<String>,
 }
 
-fn write_database_state(
-    updated_results: &[Document],
-    results_file: &PathBuf,
-    config: &Configuration,
-) -> io::Result<()> {
-    match config.output_format {
-        OutputFormat::Binary => write_database_state_binary(updated_results, results_file),
-        OutputFormat::Json => {
-            let final_progress = create_progress_bar(updated_results.len() as u64, config);
-            let mut output = BufWriter::new(File::create(results_file)?);
-            updated_results
-                .iter()
-                .progress_with(final_progress)
-                .try_for_each(|doc| {
-                    serde_json::to_writer(&mut output, doc)?;
-                    output.write_all(b"\n")
-                })?;
-            output.flush()
-        }
+impl PassOneState {
+    fn merge_pending(&mut self) {
+        self.collection
+            .add_documents(&mut self.pending_chunks, &self.pending_names);
+        self.pending_names.clear();
     }
 }
 
-fn index_directory(
-    start_path: &PathBuf,
-    document_collection: &RefCell<DocumentCollection>,
+// Count, for each chunk, how many of `files` contain it. Returns the collection and the
+// files that could be read, in the order of `files`; the others are skipped with a warning.
+fn count_document_frequencies<'a>(
+    files: &'a [PathBuf],
     config: &Configuration,
-) -> io::Result<Vec<Document>> {
-    let files: Vec<PathBuf> = get_files_from_dir(start_path)?;
-    let number_of_files = files.len() as u64;
-
-    let pb = create_progress_bar(number_of_files, config);
-    type HashSender = Sender<(HashMap<u64, usize>, String)>;
-    type HashReceiver = Receiver<(HashMap<u64, usize>, String)>;
-    let (sender, receiver): (HashSender, HashReceiver) = mpsc::channel();
-    let results: Vec<Document> = files
+) -> (DocumentCollection, Vec<&'a PathBuf>) {
+    let progress_bar = create_progress_bar(files.len() as u64, config);
+    let state = Mutex::new(PassOneState::default());
+    let indexed_files: Vec<&PathBuf> = files
         .par_iter()
-        .map_with(sender, |s, file_path| {
-            match compute_document(&file_path.to_string_lossy()) {
-                Ok((document, file_frequencies)) => {
-                    pb.inc(1);
-                    s.send((file_frequencies, document.file.clone()))
-                        .expect("the receiver lives until indexing is done");
-                    Some(document)
+        .filter(|file_path| {
+            let chunks = File::open(file_path).map(file_chunks);
+            progress_bar.inc(1);
+            match chunks {
+                Ok(chunks) => {
+                    let mut state = state
+                        .lock()
+                        .expect("no thread panics while holding the collection");
+                    state.pending_chunks.extend(chunks);
+                    state
+                        .pending_names
+                        .push(file_path.to_string_lossy().into_owned());
+                    if state.pending_chunks.len()
+                        >= state.collection.number_of_chunks() / 4 + MIN_MERGE_BATCH
+                    {
+                        state.merge_pending();
+                    }
+                    true
                 }
                 Err(error) => {
                     // Skip the file but say so: a silently incomplete index misleads.
-                    pb.suspend(|| {
+                    progress_bar.suspend(|| {
                         eprintln!("Warning: skipping {}: {}", file_path.display(), error)
                     });
-                    None
+                    false
                 }
             }
         })
-        .fold(Vec::new, |mut left, right: Option<Document>| {
-            if let Some(value) = right {
-                left.push(value);
-            }
-            left
-        })
-        .reduce(Vec::new, |mut left, right| {
-            left.extend(right);
-            left
-        });
-    pb.finish_and_clear();
+        .collect();
+    progress_bar.finish_and_clear();
+    let mut state = state
+        .into_inner()
+        .expect("no thread panics while holding the collection");
+    state.merge_pending();
+    (state.collection, indexed_files)
+}
 
-    if !config.quiet {
-        println!(
-            "{} Updating the internal dictionary...",
-            style("[2/5]").bold().dim()
-        );
+fn compute_indexed_document(
+    file_path: &Path,
+    collection: &DocumentCollection,
+) -> io::Result<Document> {
+    let digest = collection.compute_digest(file_path).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("{} changed during indexing: {}", file_path.display(), error),
+        )
+    })?;
+    Ok(Document {
+        file: file_path.to_string_lossy().into_owned(),
+        chunks: Vec::new(),
+        digest,
+    })
+}
+
+// Re-read each file, compute its digest against `collection` and write it out, holding only
+// one batch of documents in memory at a time.
+fn write_database(
+    files: &[&PathBuf],
+    collection: &DocumentCollection,
+    results_file: &PathBuf,
+    config: &Configuration,
+) -> io::Result<()> {
+    let mut output = BufWriter::new(File::create(results_file)?);
+    if let OutputFormat::Binary = config.output_format {
+        // postcard encodes a sequence as its length followed by the elements, so the
+        // documents can be written one by one and still read back as a `Vec<Document>`.
+        postcard::to_io(&files.len(), &mut output).map_err(io::Error::other)?;
     }
-
-    let new_pb = create_progress_bar(number_of_files, config);
-    let mut dc = document_collection.borrow_mut();
-    receiver
-        .iter()
-        .progress_with(new_pb)
-        .for_each(|(hash, name)| {
-            dc.update_collection(&hash, &[name]);
-        });
-    pb.finish_and_clear();
-    Ok(results)
+    let progress_bar = create_progress_bar(files.len() as u64, config);
+    for batch in files.chunks(rayon::current_num_threads()) {
+        let documents: Vec<Document> = batch
+            .par_iter()
+            .map(|file_path| compute_indexed_document(file_path, collection))
+            .collect::<io::Result<_>>()?;
+        for document in &documents {
+            match config.output_format {
+                OutputFormat::Binary => {
+                    postcard::to_io(document, &mut output).map_err(io::Error::other)?;
+                }
+                OutputFormat::Json => {
+                    serde_json::to_writer(&mut output, document)?;
+                    output.write_all(b"\n")?;
+                }
+            }
+        }
+        progress_bar.inc(documents.len() as u64);
+    }
+    progress_bar.finish_and_clear();
+    output.flush()
 }
 
 /// Index every file under `paths` (symlinks to directories are not followed), and
 /// write the collection state to `output_state_file` and the document digests to
 /// `results_file`, in `config.output_format`. Unreadable files are skipped with a warning.
+///
+/// Every file is read twice: once to count chunks over the collection, once to compute its
+/// digest. Neither pass keeps a file's contents or its chunks in memory.
 pub fn index_paths(
     paths: &[&PathBuf],
     output_state_file: &PathBuf,
     results_file: &PathBuf,
     config: &Configuration,
 ) -> io::Result<()> {
-    let document_collection = RefCell::new(DocumentCollection::new());
-
     if !config.quiet {
         println!(
             "{} Processing paths to process...",
-            style("[1/5]").bold().dim()
+            style("[1/4]").bold().dim()
         );
     }
 
-    let mut results: Vec<_> = Vec::new();
+    let mut files: Vec<PathBuf> = Vec::new();
     for path in paths.iter() {
-        let mut intermediate_results = index_directory(path, &document_collection, config)?;
-        results.append(&mut intermediate_results);
+        files.extend(get_files_from_dir(path)?);
     }
+
+    if !config.quiet {
+        println!(
+            "{} Updating the internal dictionary...",
+            style("[2/4]").bold().dim()
+        );
+    }
+
+    let (document_collection, indexed_files) = count_document_frequencies(&files, config);
 
     if !config.quiet {
         println!(
             "{} Output the frequencies state...",
-            style("[3/5]").bold().dim()
+            style("[3/4]").bold().dim()
         );
     }
 
     // Buffered: the serializers issue many small writes. Flushed explicitly to see errors.
     let mut state_output = BufWriter::new(File::create(output_state_file)?);
-    let doc_ref: &DocumentCollection = &(document_collection.borrow());
     match config.output_format {
-        OutputFormat::Json => serde_json::to_writer_pretty(&mut state_output, doc_ref)?,
+        OutputFormat::Json => {
+            serde_json::to_writer_pretty(&mut state_output, &document_collection)?
+        }
         OutputFormat::Binary => {
-            postcard::to_io(doc_ref, &mut state_output).map_err(io::Error::other)?;
+            postcard::to_io(&document_collection, &mut state_output).map_err(io::Error::other)?;
         }
     }
     state_output.flush()?;
 
     if !config.quiet {
-        println!("{} Updating statistics...", style("[4/5]").bold().dim());
-    }
-
-    let progress_bar: ProgressBar = create_progress_bar(results.len() as u64, config);
-    let the_collection = document_collection.borrow().copy();
-    let updated_results: Vec<Document> = results
-        .into_par_iter()
-        .map(|doc| {
-            progress_bar.inc(1);
-            Document {
-                file: doc.file.to_string(),
-                chunks: Vec::new(), // Remove the old chunks, we don't need them anymore
-                digest: the_collection.compute_document_digest(&doc.chunks),
-            }
-        })
-        .collect();
-    progress_bar.finish_and_clear();
-
-    if !config.quiet {
         println!(
-            "{} Output file database to {}",
-            console::style("[5/5]").bold().dim(),
+            "{} Updating statistics and writing the file database to {}",
+            style("[4/4]").bold().dim(),
             results_file.display()
         );
     }
 
-    let res = write_database_state(&updated_results, results_file, config);
-    progress_bar.finish_and_clear();
-    res
+    write_database(&indexed_files, &document_collection, results_file, config)
 }
 
 #[cfg(test)]

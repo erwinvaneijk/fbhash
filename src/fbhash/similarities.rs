@@ -8,21 +8,42 @@
 // https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
 
 use crate::fbhash::chunker::ChunkIterator;
-use hashbrown::HashMap;
+use hashbrown::{HashMap, HashSet};
 use indicatif::ProgressBar;
 use ordered_float::OrderedFloat;
-use serde::{Deserialize, Serialize};
+use serde::de::{Error as _, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
+use std::fmt;
 use std::fs::File;
 use std::io;
+use std::io::BufReader;
 use std::path::Path;
 
 /// The digests of all 7-byte windows of `file`, in file order.
 pub fn file_to_chunks(file: File) -> Vec<u64> {
-    let chunk_iterator = ChunkIterator::new(file);
+    let chunk_iterator = ChunkIterator::new(BufReader::new(file));
     let chunks: Vec<u64> = chunk_iterator.into_iter().map(|e| e.digest).collect();
     chunks
+}
+
+/// The distinct window digests of `file`, collected while reading. Half the memory of
+/// [`file_frequencies`] for when only presence matters, as for document frequencies.
+pub fn file_chunks(file: File) -> HashSet<u64> {
+    ChunkIterator::new(BufReader::new(file))
+        .map(|chunk| chunk.digest)
+        .collect()
+}
+
+/// How often each window digest occurs in `file`, counted while reading, so memory grows
+/// with the number of distinct windows rather than with the file size.
+pub fn file_frequencies(file: File) -> HashMap<u64, usize> {
+    let mut frequencies: HashMap<u64, usize> = HashMap::new();
+    for chunk in ChunkIterator::new(BufReader::new(file)) {
+        *frequencies.entry(chunk.digest).or_insert(0) += 1;
+    }
+    frequencies
 }
 
 /// How often each digest occurs in `doc`, ordered by digest.
@@ -40,7 +61,7 @@ pub fn compute_document(file_name: &str) -> io::Result<(Document, HashMap<u64, u
     let file = File::open(file_name)?;
     let chunks = file_to_chunks(file);
     let mut file_frequencies: HashMap<u64, usize> = HashMap::new();
-    for chunk in chunks.clone() {
+    for &chunk in &chunks {
         file_frequencies
             .entry(chunk)
             .and_modify(|e| *e += 1)
@@ -83,20 +104,138 @@ impl std::hash::Hash for Document {
     }
 }
 
+fn add_counts(left: u32, right: u32) -> u32 {
+    left.checked_add(right)
+        .expect("fewer than 2^32 documents contain any one chunk")
+}
+
+/// For each chunk digest, the number of indexed documents that contain it (the paper's
+/// document frequency, df). Stored as two parallel columns sorted by chunk: 12 bytes per
+/// chunk, against about twice that for a `BTreeMap<u64, usize>`. Serialized as a map ordered
+/// by chunk, the same bytes the `BTreeMap` it replaces produced.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct ChunkCounts {
+    // Strictly increasing.
+    chunks: Vec<u64>,
+    counts: Vec<u32>,
+}
+
+impl ChunkCounts {
+    fn len(&self) -> usize {
+        self.chunks.len()
+    }
+
+    fn get(&self, chunk: u64) -> Option<u32> {
+        let index = self.chunks.binary_search(&chunk).ok()?;
+        Some(self.counts[index])
+    }
+
+    /// Add `counts[i]` to the count of `chunks[i]`; `chunks` must be strictly increasing.
+    /// Merges in place from the back, so memory only grows by the chunks that are new.
+    fn merge(&mut self, chunks: &[u64], counts: &[u32]) {
+        let missing = chunks
+            .iter()
+            .filter(|chunk| self.chunks.binary_search(chunk).is_err())
+            .count();
+        let old_len = self.chunks.len();
+        let new_len = old_len + missing;
+        self.chunks.reserve_exact(missing);
+        self.counts.reserve_exact(missing);
+        self.chunks.resize(new_len, 0);
+        self.counts.resize(new_len, 0);
+
+        // Unread old entries are [..unread]; [write..] is final. write >= unread throughout.
+        let mut unread = old_len;
+        let mut write = new_len;
+        for (&chunk, &count) in chunks.iter().zip(counts).rev() {
+            while unread > 0 && self.chunks[unread - 1] > chunk {
+                unread -= 1;
+                write -= 1;
+                self.chunks[write] = self.chunks[unread];
+                self.counts[write] = self.counts[unread];
+            }
+            let existing = if unread > 0 && self.chunks[unread - 1] == chunk {
+                unread -= 1;
+                self.counts[unread]
+            } else {
+                0
+            };
+            write -= 1;
+            self.chunks[write] = chunk;
+            self.counts[write] = add_counts(existing, count);
+        }
+    }
+
+    /// Count every entry of `occurrences` once (duplicates once each), then empty it.
+    fn add_occurrences(&mut self, occurrences: &mut Vec<u64>) {
+        occurrences.sort_unstable();
+        // Run-length encode in place: occurrences keeps the distinct chunks.
+        let mut run_lengths: Vec<u32> = Vec::new();
+        let mut distinct = 0;
+        for read in 0..occurrences.len() {
+            if distinct > 0 && occurrences[distinct - 1] == occurrences[read] {
+                run_lengths[distinct - 1] = add_counts(run_lengths[distinct - 1], 1);
+            } else {
+                occurrences[distinct] = occurrences[read];
+                run_lengths.push(1);
+                distinct += 1;
+            }
+        }
+        occurrences.truncate(distinct);
+        self.merge(occurrences, &run_lengths);
+        occurrences.clear();
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (u64, u32)> + '_ {
+        self.chunks.iter().copied().zip(self.counts.iter().copied())
+    }
+}
+
+impl Serialize for ChunkCounts {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // Counts as u64, as the usize of the BTreeMap this replaces serialized.
+        serializer.collect_map(self.iter().map(|(chunk, count)| (chunk, u64::from(count))))
+    }
+}
+
+impl<'de> Deserialize<'de> for ChunkCounts {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ChunkCountsVisitor;
+
+        impl<'de> Visitor<'de> for ChunkCountsVisitor {
+            type Value = ChunkCounts;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a map from chunk digest to document count")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ChunkCounts, A::Error> {
+                // No size hint preallocation: the hint comes from untrusted input.
+                let mut entries: Vec<(u64, u32)> = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    entries.push(entry);
+                }
+                entries.sort_unstable_by_key(|&(chunk, _)| chunk);
+                if let Some(pair) = entries.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+                    return Err(A::Error::custom(format!("duplicate chunk {}", pair[0].0)));
+                }
+                Ok(ChunkCounts {
+                    chunks: entries.iter().map(|&(chunk, _)| chunk).collect(),
+                    counts: entries.iter().map(|&(_, count)| count).collect(),
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ChunkCountsVisitor)
+    }
+}
+
 /// The indexed file names and, per chunk, how many of those files contain it. This is
 /// what the state file stores; chunk scores are computed against it.
 #[derive(Serialize, Deserialize, Debug, Default, PartialEq, Eq)]
 pub struct DocumentCollection {
     files: BTreeSet<String>,
-    // For each chunk digest, the number of indexed documents that contain it (the
-    // paper's document frequency, df).
-    // Ordering is important, as it determines the order of the digests that
-    // are created for the file contents.
-    // Using HashBuildHasher enables that insertion order stays the same.
-    // TODO:
-    // Determine if it's more beneficial to replace it with a strictly ordered data structure
-    // in the first place, and take the overhead as a calculated downside.
-    collection_digests: BTreeMap<u64, usize>,
+    collection_digests: ChunkCounts,
 }
 
 impl DocumentCollection {
@@ -104,7 +243,7 @@ impl DocumentCollection {
     pub fn new() -> DocumentCollection {
         DocumentCollection {
             files: BTreeSet::new(),
-            collection_digests: BTreeMap::default(),
+            collection_digests: ChunkCounts::default(),
         }
     }
 
@@ -130,12 +269,10 @@ impl DocumentCollection {
     #[allow(dead_code)]
     pub fn extend(&mut self, other: &DocumentCollection) {
         self.files.extend(other.files.iter().cloned());
-        for (k, v) in &other.collection_digests {
-            self.collection_digests
-                .entry(*k)
-                .and_modify(|e| *e += v)
-                .or_insert(*v);
-        }
+        self.collection_digests.merge(
+            &other.collection_digests.chunks,
+            &other.collection_digests.counts,
+        );
     }
 
     /// Index the file `name`. Returns its document (without a digest), or `None` if
@@ -163,10 +300,22 @@ impl DocumentCollection {
         names: &[String],
     ) -> usize {
         // Each document counts once per distinct chunk, however often the chunk occurs in it.
-        for chunk in frequencies.keys() {
-            *self.collection_digests.entry(*chunk).or_insert(0) += 1;
-        }
+        let mut chunks: Vec<u64> = frequencies.keys().copied().collect();
+        self.add_documents(&mut chunks, names)
+    }
+
+    /// Record `names` as indexed and count each entry of `chunks` as one more document
+    /// containing that chunk, then empty `chunks`. Each document contributes its distinct
+    /// chunks once; several documents may share one call, which is much cheaper than one
+    /// call per document. Returns the number of distinct chunks in the collection.
+    pub fn add_documents(&mut self, chunks: &mut Vec<u64>, names: &[String]) -> usize {
+        self.collection_digests.add_occurrences(chunks);
         self.files.extend(names.iter().cloned());
+        self.collection_digests.len()
+    }
+
+    /// The number of distinct chunks in the collection.
+    pub fn number_of_chunks(&self) -> usize {
         self.collection_digests.len()
     }
 
@@ -178,8 +327,7 @@ impl DocumentCollection {
     /// Read the file `name` and compute its digest against this collection.
     pub fn compute_digest(&self, name: impl AsRef<Path>) -> io::Result<Vec<(u64, f64)>> {
         let file = File::open(name)?;
-        let document: Vec<u64> = file_to_chunks(file);
-        Ok(self.compute_document_digest(&document))
+        Ok(self.compute_frequencies_digest(&file_frequencies(file)))
     }
 
     /// The FbHash chunk score from the paper: the chunk weight `1 + log10(f)`, for a chunk
@@ -187,7 +335,7 @@ impl DocumentCollection {
     /// `N` the number of indexed documents and `df` the number of them containing the chunk.
     /// Chunks that no indexed document contains get no score.
     fn compute_chunk_weight(&self, chunk: u64, frequency: usize) -> Option<f64> {
-        let document_frequency = *self.collection_digests.get(&chunk)?;
+        let document_frequency = self.collection_digests.get(chunk)?;
         if frequency == 0 || document_frequency == 0 {
             return None;
         }
@@ -209,6 +357,20 @@ impl DocumentCollection {
                     .map(|weight| (**chunk, weight))
             })
             .collect();
+        digest
+    }
+
+    /// The digest of a document given as its chunk `frequencies`, as
+    /// [`compute_document_digest`](Self::compute_document_digest) computes it.
+    pub fn compute_frequencies_digest(&self, frequencies: &HashMap<u64, usize>) -> Vec<(u64, f64)> {
+        let mut digest: Vec<(u64, f64)> = frequencies
+            .iter()
+            .filter_map(|(&chunk, &count)| {
+                self.compute_chunk_weight(chunk, count)
+                    .map(|weight| (chunk, weight))
+            })
+            .collect();
+        digest.sort_unstable_by_key(|&(chunk, _)| chunk);
         digest
     }
 }
@@ -392,7 +554,7 @@ mod tests {
         document_collection.update_collection(&hash, std::slice::from_ref(&name));
 
         assert!(document_collection.exists_file(&name.clone()));
-        assert!(!document_collection.collection_digests.is_empty());
+        assert!(document_collection.number_of_chunks() > 0);
         let doc_vector = document_collection.compute_digest(&name)?;
         assert_eq!(doc_vector.len(), 2);
         Ok(())
@@ -413,7 +575,7 @@ mod tests {
         let again_result = document_collection.add_file(&name);
         assert!(again_result.is_ok(), "We should get the option back.");
         assert_eq!(again_result.unwrap(), None);
-        assert!(!document_collection.collection_digests.is_empty());
+        assert!(document_collection.number_of_chunks() > 0);
         let doc_vector = document_collection.compute_digest(&name)?;
         assert_eq!(doc_vector.len(), 2);
         Ok(())
@@ -522,6 +684,29 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_frequencies_digest_matches_chunk_digest() -> io::Result<()> {
+        let fixtures = Fixtures::new()?;
+        let collection = two_document_collection();
+        let chunks = [3, 1, 2, 1, 9];
+        let frequencies = HashMap::from([(1, 2), (2, 1), (3, 1), (9, 1)]);
+
+        assert_eq!(
+            collection.compute_frequencies_digest(&frequencies),
+            collection.compute_document_digest(&chunks)
+        );
+        let frequencies = file_frequencies(File::open(fixtures.path(YES_FILE))?);
+        assert_eq!(
+            frequencies,
+            compute_file_frequencies(File::open(fixtures.path(YES_FILE))?)
+        );
+        assert_eq!(
+            file_chunks(File::open(fixtures.path(YES_FILE))?),
+            frequencies.keys().copied().collect::<HashSet<u64>>()
+        );
+        Ok(())
     }
 
     #[test]
@@ -746,5 +931,41 @@ mod tests {
             ],
         );
         Ok(())
+    }
+
+    #[test]
+    fn test_state_with_a_duplicate_chunk_is_rejected() {
+        let state = r#"{"files":["a"],"collection_digests":{"7":1,"7":2}}"#;
+        let error = serde_json::from_str::<DocumentCollection>(state).unwrap_err();
+        assert!(error.to_string().contains("duplicate chunk 7"), "{}", error);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn prop_chunk_counts_match_a_btree_map(
+            batches in proptest::collection::vec(
+                proptest::collection::vec(0u64..64, 0..40),
+                0..8,
+            )
+        ) {
+            let mut counts = ChunkCounts::default();
+            let mut expected: BTreeMap<u64, u32> = BTreeMap::new();
+            for batch in &batches {
+                for &chunk in batch {
+                    *expected.entry(chunk).or_insert(0) += 1;
+                }
+                counts.add_occurrences(&mut batch.clone());
+            }
+
+            let mut merged = ChunkCounts::default();
+            merged.merge(&counts.chunks, &counts.counts);
+            merged.merge(&counts.chunks, &counts.counts);
+
+            proptest::prop_assert_eq!(counts.iter().collect::<BTreeMap<_, _>>(), expected.clone());
+            proptest::prop_assert!(counts.chunks.windows(2).all(|pair| pair[0] < pair[1]));
+            let doubled: BTreeMap<u64, u32> =
+                expected.iter().map(|(&chunk, &count)| (chunk, 2 * count)).collect();
+            proptest::prop_assert_eq!(merged.iter().collect::<BTreeMap<_, _>>(), doubled);
+        }
     }
 }
